@@ -1,0 +1,15 @@
+[package]
+name = "ampli-ui"
+description = "Skinned windows, sprite rendering and docking."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ampli-core.workspace = true
+ampli-skin.workspace = true
+ampli-vis.workspace = true
+
+[lints]
+workspace = true
