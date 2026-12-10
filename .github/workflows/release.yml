@@ -1,0 +1,94 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds the installers and attaches them to a draft GitHub
+# release, to review and publish by hand. Running the workflow by hand (Actions tab) only
+# builds them, as downloadable artifacts of the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  PACKAGER_VERSION: 0.11.8
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            formats: nsis
+          # The oldest supported Ubuntu, so the AppImage runs on as many distros as possible.
+          - os: ubuntu-22.04
+            formats: deb,appimage
+          - os: macos-latest
+            formats: app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version ${{ env.PACKAGER_VERSION }} --locked
+
+      - name: Build installers
+        # linuxdeploy (used for the AppImage) is itself an AppImage; this lets it run without FUSE.
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: cargo packager --release -p ampli --formats ${{ matrix.formats }}
+
+      - name: Add a portable zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'ampli' | Select-Object -ExpandProperty version
+          Compress-Archive target/release/ampli.exe "target/release/ampli_${version}_x64-portable.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ampli-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            target/release/*-setup.exe
+            target/release/*-portable.zip
+            target/release/*.deb
+            target/release/*.AppImage
+            target/release/*.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "ampli ${GITHUB_REF_NAME#v}"

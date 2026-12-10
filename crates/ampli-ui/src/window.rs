@@ -12,7 +12,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
-use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+use winit::window::{Icon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::dialog::{PrefsWindow, PromptWindow};
 use crate::dock;
@@ -747,6 +747,7 @@ impl<C: Controller> App<'_, C> {
     /// own; minimized and kept above with it on Windows).
     fn child_attributes(&self, _owner: Kind) -> WindowAttributes {
         let attributes = Window::default_attributes()
+            .with_window_icon(window_icon())
             .with_decorations(false)
             .with_resizable(false);
         #[cfg(windows)]
@@ -1127,6 +1128,7 @@ impl<C: Controller> App<'_, C> {
     fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let main_attributes = Window::default_attributes()
             .with_title("ampli")
+            .with_window_icon(window_icon())
             .with_decorations(false)
             .with_resizable(false)
             .with_inner_size(self.physical_size(Kind::Main));
@@ -1353,4 +1355,11 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.save_layout();
     }
+}
+
+/// ampli's icon for the title bar, taskbar and window switcher. On Windows the exe's own icon
+/// covers the taskbar too; macOS and Wayland take the icon from the app bundle or desktop file.
+fn window_icon() -> Option<Icon> {
+    const SIZE: u32 = 64;
+    Icon::from_rgba(ampli_skin::app_icon(SIZE), SIZE, SIZE).ok()
 }

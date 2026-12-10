@@ -21,3 +21,36 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+
+[build-dependencies]
+winresource = "0.1.34"
+
+# Installers, built by `cargo packager --release -p ampli` (see .github/workflows/release.yml).
+# Paths are relative to this file. Output goes next to the binary, in target/release; the
+# binary and description are taken from this package.
+[package.metadata.packager]
+product-name = "ampli"
+identifier = "io.github.jaxx.ampli"
+long-description = "ampli is a music player with skinned main, equalizer and playlist windows. It loads classic .wsz skins, plays local files and internet radio, and has a spectrum analyzer, crossfade and ReplayGain."
+homepage = "https://github.com/jaxx/ampli"
+authors = ["Jakko Sikkar"]
+category = "Music"
+before-packaging-command = "cargo build --release -p ampli"
+icons = [
+    "../assets/icons/32x32.png",
+    "../assets/icons/128x128.png",
+    "../assets/icons/128x128@2x.png",
+    "../assets/icons/icon.png",
+    "../assets/icons/icon.icns",
+    "../assets/icons/icon.ico",
+]
+
+[package.metadata.packager.nsis]
+installer-icon = "../assets/icons/icon.ico"
+
+[package.metadata.packager.deb]
+depends = ["libasound2"]
+section = "sound"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
