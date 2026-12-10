@@ -1,9 +1,11 @@
 //! What the application shows (the [`View`]) and what the user asks for (an [`Action`]).
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use ampli_core::{EntryId, EqSettings};
+use ampli_vis::{VisFrame, VisSettings};
 
 /// Playback state as the UI shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,6 +33,45 @@ pub struct PlaylistView {
     pub current: Option<EntryId>,
 }
 
+/// How ReplayGain is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GainMode {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+/// User preferences. The application stores them; the windows show and change them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preferences {
+    /// Crossfade between tracks in seconds; 0 is off.
+    pub crossfade_secs: u8,
+    pub replay_gain: GainMode,
+    /// Added to tagged ReplayGain values.
+    pub replay_gain_preamp_db: i8,
+    pub always_on_top: bool,
+    pub snap_windows: bool,
+    /// Play/pause/next from the keyboard's media keys and the system's media overlay, also
+    /// while another application has the focus.
+    pub system_media_controls: bool,
+    pub vis: VisSettings,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Preferences {
+            crossfade_secs: 0,
+            replay_gain: GainMode::Off,
+            replay_gain_preamp_db: 0,
+            always_on_top: false,
+            snap_windows: true,
+            system_media_controls: true,
+            vis: VisSettings::default(),
+        }
+    }
+}
+
 /// Everything the windows display, provided by the application each frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
@@ -51,6 +92,12 @@ pub struct View {
     pub eq: EqSettings,
     pub eq_auto: bool,
     pub playlist: PlaylistView,
+    pub prefs: Preferences,
+    /// The visualizer, ready to draw.
+    pub vis: VisFrame,
+    /// The system media controls are active, so media keys reach the application through
+    /// them: the windows ignore media keys of their own.
+    pub media_keys_handled: bool,
 }
 
 /// Popup menus. Their items come from [`crate::Controller::menu`].
@@ -61,6 +108,14 @@ pub enum MenuKind {
     EqPresets,
     PlaylistSort,
     PlaylistRemoveMisc,
+    /// Right click on a window.
+    Context,
+    /// Right click on the visualizer.
+    Visualizer,
+    /// Right click on playlist entries.
+    PlaylistItems,
+    /// Skins found in the skins folder.
+    Skins,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +179,18 @@ pub enum Action {
 
     // Skins.
     LoadSkin,
-    BuiltinSkin,
+    /// A skin file, or `None` for the built-in skin.
+    SelectSkin(Option<PathBuf>),
+    OpenSkinsFolder,
+
+    // Application.
+    SetPreferences(Preferences),
+    /// The text of the URL box, to add (or play, with `play`).
+    UrlEntered {
+        url: String,
+        play: bool,
+    },
+    About,
 
     // Handled by the windowing layer itself:
     Close,
@@ -139,6 +205,13 @@ pub enum Action {
     /// Start resizing the window the action came from.
     ResizeWindow,
     OpenMenu(MenuKind),
+    /// Ask for an internet stream address.
+    OpenUrlPrompt {
+        play: bool,
+    },
+    ShowPreferences,
+    /// Close a dialog window (preferences, URL box).
+    CloseDialog,
 }
 
 /// A pointer event in skin pixels, with what a list needs to know.
@@ -175,6 +248,10 @@ pub enum Key {
     Enter,
     Delete,
     SelectAll,
+    Left,
+    Right,
+    Backspace,
+    Escape,
 }
 
 /// A window model: rendering and input in skin pixels, independent of the window system.
@@ -194,6 +271,14 @@ pub trait Pane {
     /// A key the window may handle; `None` lets the global shortcuts have it.
     fn key(&mut self, _key: Key, _shift: bool, _view: &View) -> Option<Option<Action>> {
         None
+    }
+    /// Typed text (dialogs with a text field).
+    fn text(&mut self, _text: &str) -> Option<Action> {
+        None
+    }
+    /// Right button pressed.
+    fn context_menu(&mut self, _p: Pointer, _view: &View) -> Option<Action> {
+        Some(Action::OpenMenu(MenuKind::Context))
     }
     fn render(&self, skin: &ampli_skin::Skin, view: &View, canvas: &mut ampli_skin::Bitmap);
 }

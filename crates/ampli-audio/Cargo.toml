@@ -12,8 +12,10 @@ cpal = "0.18.2"
 crossbeam-channel = "0.5.17"
 rtrb = "0.4.1"
 rubato = "4.0.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 symphonia = { version = "0.6.1", features = ["all"] }
 thiserror = "2.0.21"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [lints]
 workspace = true

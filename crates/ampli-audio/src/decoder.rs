@@ -23,6 +23,18 @@ pub struct TrackInfo {
     pub duration: Option<Duration>,
     pub sample_rate: u32,
     pub channels: usize,
+    /// Nominal bitrate, when the source says (internet streams do).
+    pub bitrate_kbps: Option<u32>,
+    pub replay_gain: ReplayGainTags,
+}
+
+/// ReplayGain values from the track's tags.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReplayGainTags {
+    pub track_gain_db: Option<f32>,
+    pub track_peak: Option<f32>,
+    pub album_gain_db: Option<f32>,
+    pub album_peak: Option<f32>,
 }
 
 impl TrackInfo {
@@ -68,8 +80,13 @@ impl Decoder {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
+        Self::from_source(mss, &hint)
+    }
+
+    /// Opens any source; `hint` helps the format probe (file extension or MIME type).
+    pub fn from_source(mss: MediaSourceStream<'static>, hint: &Hint) -> Result<Self, AudioError> {
         let mut format = symphonia::default::get_probe().probe(
-            &hint,
+            hint,
             mss,
             FormatOptions::default(),
             MetadataOptions::default(),
@@ -184,6 +201,22 @@ fn read_tags(format: &mut dyn FormatReader, info: &mut TrackInfo) {
             Some(StandardTag::TrackTitle(v)) => (&mut info.title, v),
             Some(StandardTag::Artist(v)) => (&mut info.artist, v),
             Some(StandardTag::Album(v)) => (&mut info.album, v),
+            Some(StandardTag::ReplayGainTrackGain(v)) => {
+                set_number(&mut info.replay_gain.track_gain_db, v);
+                continue;
+            }
+            Some(StandardTag::ReplayGainTrackPeak(v)) => {
+                set_number(&mut info.replay_gain.track_peak, v);
+                continue;
+            }
+            Some(StandardTag::ReplayGainAlbumGain(v)) => {
+                set_number(&mut info.replay_gain.album_gain_db, v);
+                continue;
+            }
+            Some(StandardTag::ReplayGainAlbumPeak(v)) => {
+                set_number(&mut info.replay_gain.album_peak, v);
+                continue;
+            }
             _ => continue,
         };
         if slot.is_none() && !value.trim().is_empty() {
@@ -192,7 +225,40 @@ fn read_tags(format: &mut dyn FormatReader, info: &mut TrackInfo) {
     }
 }
 
+/// Parses tag values like "-6.48 dB" or "0.988". Keeps the first valid value.
+fn set_number(slot: &mut Option<f32>, text: &str) {
+    if slot.is_none() {
+        *slot = parse_gain(text);
+    }
+}
+
+fn parse_gain(text: &str) -> Option<f32> {
+    let number = text.trim();
+    let number = number
+        .strip_suffix("dB")
+        .or_else(|| number.strip_suffix("db"))
+        .or_else(|| number.strip_suffix("DB"))
+        .unwrap_or(number)
+        .trim();
+    let number = number.strip_prefix('+').unwrap_or(number);
+    number.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
 /// Opens a file only to read its tags and duration.
 pub fn probe(path: &Path) -> Result<TrackInfo, AudioError> {
     Decoder::open(path).map(|d| d.info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gain_tags_parse_leniently() {
+        assert_eq!(parse_gain("-6.48 dB"), Some(-6.48));
+        assert_eq!(parse_gain(" +1.5 dB "), Some(1.5));
+        assert_eq!(parse_gain("0.988"), Some(0.988));
+        assert_eq!(parse_gain("loud"), None);
+        assert_eq!(parse_gain("NaN"), None);
+    }
 }

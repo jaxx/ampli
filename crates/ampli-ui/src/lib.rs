@@ -1,6 +1,7 @@
 //! Skinned windows for ampli: the main, equalizer and playlist windows (rendering,
-//! hit-testing, input), popup menus, docking, and the native windows that host them.
+//! hit-testing, input), popup menus, dialogs, docking, and the native windows that host them.
 
+mod dialog;
 mod dock;
 pub mod eq_window;
 pub mod main_window;
@@ -10,11 +11,15 @@ mod render;
 mod view;
 mod window;
 
+pub use dialog::{PrefsWindow, PromptWindow};
 pub use eq_window::EqWindow;
 pub use main_window::MainWindow;
 pub use menu::{Menu, MenuItem};
 pub use playlist_window::PlaylistWindow;
 pub use view::{
-    Action, Key, MenuKind, Pane, PlaylistRow, PlaylistView, Pointer, SortKey, Transport, View,
+    Action, GainMode, Key, MenuKind, Pane, PlaylistRow, PlaylistView, Pointer, Preferences,
+    SortKey, Transport, View,
 };
 pub use window::{Controller, Layout, UiError, run};
+/// For [`Controller::main_window_created`].
+pub use winit::raw_window_handle;

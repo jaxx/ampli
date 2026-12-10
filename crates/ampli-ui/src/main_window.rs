@@ -9,7 +9,9 @@ use ampli_skin::sprites::{self, ButtonSprites};
 use ampli_skin::{Bitmap, Rect, Skin};
 
 use crate::render::Renderer;
-use crate::view::{Action, MenuKind, Pane, Pointer, Transport, View};
+use ampli_vis::{THICK_BANDS, VisMode};
+
+use crate::view::{Action, MenuKind, Pane, Pointer, Preferences, Transport, View};
 
 pub const WIDTH: i32 = 275;
 pub const HEIGHT: i32 = 116;
@@ -38,6 +40,7 @@ pub enum Control {
     Repeat,
     Equalizer,
     Playlist,
+    Visualizer,
 }
 
 // Layout in window pixels (classic skin format).
@@ -61,6 +64,7 @@ const VOLUME: Rect = Rect::new(107, 57, sprites::VOLUME_WIDTH, sprites::SLIDER_H
 const BALANCE: Rect = Rect::new(177, 57, sprites::BALANCE_WIDTH, sprites::SLIDER_HEIGHT);
 const EQUALIZER: Rect = Rect::new(219, 58, 23, 12);
 const PLAYLIST: Rect = Rect::new(242, 58, 23, 12);
+const VISUALIZER: Rect = Rect::new(24, 43, 76, 16);
 const POSITION: Rect = Rect::new(16, 72, 248, 10);
 const POSITION_THUMB_WIDTH: i32 = 29;
 const PREVIOUS: Rect = Rect::new(16, 88, 23, 18);
@@ -158,6 +162,7 @@ impl MainWindow {
                 (TITLE_BAR, Control::TitleBar),
                 (DOUBLE_SIZE, Control::DoubleSize),
                 (TIME, Control::Time),
+                (VISUALIZER, Control::Visualizer),
                 (VOLUME, Control::Volume),
                 (BALANCE, Control::Balance),
                 (EQUALIZER, Control::Equalizer),
@@ -206,7 +211,7 @@ impl MainWindow {
     }
 
     /// Pointer released. Buttons fire only if released over the control they were pressed on.
-    pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<Action> {
+    pub fn pointer_up(&mut self, x: i32, y: i32, view: &View) -> Option<Action> {
         let pressed = self.pressed.take()?;
         let value = self.drag_value.take();
         self.marquee_override = None;
@@ -232,6 +237,10 @@ impl MainWindow {
             Control::Equalizer => Action::ToggleEqualizer,
             Control::Playlist => Action::TogglePlaylist,
             Control::Options => Action::OpenMenu(MenuKind::Options),
+            Control::Visualizer => Action::SetPreferences(Preferences {
+                vis: view.prefs.vis.cycled(),
+                ..view.prefs
+            }),
             Control::TitleBar | Control::Time => return None,
             Control::Volume | Control::Balance | Control::Position => return None,
         })
@@ -321,6 +330,7 @@ impl MainWindow {
         r.draw(indicator, PLAY_STATE.0, PLAY_STATE.1);
         r.draw(work, WORK_STATE.0, WORK_STATE.1);
         self.render_time(&mut r, view);
+        render_visualizer(&mut r, view);
 
         // Title marquee.
         let text = self.marquee_override.as_deref().unwrap_or(&view.title);
@@ -543,6 +553,64 @@ impl MainWindow {
     }
 }
 
+/// The spectrum analyzer or oscilloscope, in the skin's `viscolor.txt` colors.
+fn render_visualizer(r: &mut Renderer, view: &View) {
+    let frame = &view.vis;
+    if view.transport == Transport::Stopped || frame.mode == VisMode::Off {
+        return;
+    }
+    let colors = r.skin.vis_colors;
+    let canvas = &mut *r.canvas;
+    let (x0, y0) = (VISUALIZER.x, VISUALIZER.y);
+    let height = i32::from(ampli_vis::HEIGHT);
+    for y in 0..height {
+        for x in 0..VISUALIZER.w {
+            let dot = x % 2 == 1 && y % 2 == 1;
+            canvas.set(x0 + x, y0 + y, colors[usize::from(dot)]);
+        }
+    }
+    match frame.mode {
+        VisMode::Spectrum => {
+            let (width, step) = if frame.bands == THICK_BANDS {
+                (3, 4)
+            } else {
+                (1, 1)
+            };
+            for i in 0..frame.bands {
+                let x = x0 + i as i32 * step;
+                let bar = i32::from(frame.bars[i]);
+                for row in height - bar..height {
+                    canvas.fill(Rect::new(x, y0 + row, width, 1), colors[2 + row as usize]);
+                }
+                let peak = i32::from(frame.peaks[i]);
+                if peak > 0 {
+                    canvas.fill(Rect::new(x, y0 + height - peak, width, 1), colors[23]);
+                }
+            }
+        }
+        VisMode::Oscilloscope => {
+            let center = height / 2;
+            let mut previous: Option<i32> = None;
+            for (x, &row) in frame.scope.iter().enumerate() {
+                let row = i32::from(row);
+                // Connect to the previous column so steep waves stay visible.
+                let (from, to) = match previous {
+                    Some(p) if p < row => (p + 1, row),
+                    Some(p) if p > row => (row, p - 1),
+                    _ => (row, row),
+                };
+                for y in from..=to {
+                    let distance = (y - center).unsigned_abs() as usize;
+                    let color = colors[18 + (distance / 2).min(4)];
+                    canvas.set(x0 + x as i32, y0 + y, color);
+                }
+                previous = Some(row);
+            }
+        }
+        VisMode::Off => {}
+    }
+}
+
 impl Pane for MainWindow {
     fn size(&self) -> (i32, i32) {
         MainWindow::size(self)
@@ -564,8 +632,18 @@ impl Pane for MainWindow {
         MainWindow::pointer_move(self, p.x, p.y, view)
     }
 
-    fn pointer_up(&mut self, p: Pointer, _view: &View) -> Option<Action> {
-        MainWindow::pointer_up(self, p.x, p.y)
+    fn pointer_up(&mut self, p: Pointer, view: &View) -> Option<Action> {
+        MainWindow::pointer_up(self, p.x, p.y, view)
+    }
+
+    fn context_menu(&mut self, p: Pointer, _view: &View) -> Option<Action> {
+        Some(Action::OpenMenu(
+            if !self.shade && VISUALIZER.contains(p.x, p.y) {
+                MenuKind::Visualizer
+            } else {
+                MenuKind::Context
+            },
+        ))
     }
 
     fn render(&self, skin: &Skin, view: &View, canvas: &mut Bitmap) {
@@ -598,10 +676,10 @@ mod tests {
         let mut w = MainWindow::new();
         let view = playing_view();
         assert_eq!(w.pointer_down(45, 95, &view), None);
-        assert_eq!(w.pointer_up(45, 95), Some(Action::Play));
+        assert_eq!(w.pointer_up(45, 95, &view), Some(Action::Play));
         // Pressed on play, released on stop: nothing.
         w.pointer_down(45, 95, &view);
-        assert_eq!(w.pointer_up(90, 95), None);
+        assert_eq!(w.pointer_up(90, 95, &view), None);
     }
 
     #[test]
@@ -616,7 +694,7 @@ mod tests {
             w.pointer_move(1000, 60, &view),
             Some(Action::SetVolume(1.0))
         );
-        assert_eq!(w.pointer_up(1000, 60), None);
+        assert_eq!(w.pointer_up(1000, 60, &view), None);
     }
 
     #[test]
@@ -634,13 +712,13 @@ mod tests {
         let mut w = MainWindow::new();
         let view = playing_view();
         assert_eq!(w.pointer_down(POSITION.x + POSITION.w / 2, 75, &view), None);
-        match w.pointer_up(0, 0) {
+        match w.pointer_up(0, 0, &view) {
             Some(Action::Seek(f)) => assert!((f - 0.5).abs() < 0.05, "{f}"),
             other => panic!("expected a seek, got {other:?}"),
         }
         let stopped = View::default();
         w.pointer_down(POSITION.x + 50, 75, &stopped);
-        assert_eq!(w.pointer_up(POSITION.x + 50, 75), None);
+        assert_eq!(w.pointer_up(POSITION.x + 50, 75, &stopped), None);
     }
 
     #[test]
@@ -660,7 +738,7 @@ mod tests {
         let view = playing_view();
         assert_eq!(w.time_parts(&view), (false, 1, 23));
         w.pointer_down(TIME.x + 10, TIME.y + 5, &view);
-        w.pointer_up(TIME.x + 10, TIME.y + 5);
+        w.pointer_up(TIME.x + 10, TIME.y + 5, &view);
         assert_eq!(w.time_parts(&view), (true, 2, 22));
     }
 

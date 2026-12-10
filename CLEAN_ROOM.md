@@ -39,3 +39,6 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-10 | Equalizer and playlist element positions (`ampli-ui/src/eq_window.rs`, `playlist_window.rs`) | Webamp `packages/webamp/css/equalizer-window.css`, `playlist-window.css` (MIT) |
 | 2026-12-10 | `.eqf` preset file layout (`ampli-core/src/eq_preset.rs`) | Publicly documented interoperability format |
 | 2026-12-10 | Built-in EQ presets, equalizer/playlist artwork, proportional list font | Original (`eq_preset.rs`, `default_skin.rs`, `list_font.rs`) |
+| 2026-12-10 | ICY stream metadata (`icy-metaint` blocks, `StreamTitle`), `.pls`/`.m3u` station links | Publicly documented Shoutcast/Icecast protocol |
+| 2026-12-10 | Roles of the 24 `viscolor.txt` colors (background, dots, bars, oscilloscope, peaks) | Publicly documented skin format |
+| 2026-12-10 | Spectrum analysis, band layout, falloff and peaks; oscilloscope drawing; crossfade; ReplayGain math; dialogs | Original (`ampli-vis`, `ampli-audio`, `main_window.rs`, `dialog.rs`); ReplayGain tag meaning from the public ReplayGain specification |

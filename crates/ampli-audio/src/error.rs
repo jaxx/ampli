@@ -16,4 +16,8 @@ pub enum AudioError {
     UnsupportedSampleFormat(cpal::SampleFormat),
     #[error("resampler error: {0}")]
     Resampler(String),
+    #[error("network error: {0}")]
+    Network(String),
+    #[error("the stream ended before any audio arrived")]
+    EmptyStream,
 }

@@ -14,7 +14,12 @@ use ampli_core::{
 pub enum Notice {
     NowPlaying(Status),
     Stopped,
-    Failed { title: String, error: String },
+    Failed {
+        title: String,
+        error: String,
+    },
+    /// An internet stream announced what it is playing.
+    StreamTitle(String),
     NothingPlayable,
     Output(String),
 }
@@ -86,10 +91,7 @@ impl Session {
     }
 
     fn queued(&self, id: EntryId) -> Option<QueuedTrack> {
-        match &self.playlist.get(id)?.track.location {
-            Location::File(path) => Some((id, path.clone())),
-            Location::Url(_) => None,
-        }
+        Some((id, self.playlist.get(id)?.track.location.clone()))
     }
 
     fn next_queued(&self) -> Option<QueuedTrack> {
@@ -120,6 +122,13 @@ impl Session {
             match event {
                 Event::TrackFailed { id, error } => self.skip_failed(id, error, &mut notices),
                 Event::OutputError(error) => notices.push(Notice::Output(error)),
+                Event::StreamTitle { id, title } => {
+                    if let Some(entry) = self.playlist.get_mut(id) {
+                        entry.track.title = Some(title.clone());
+                        self.revision += 1;
+                    }
+                    notices.push(Notice::StreamTitle(title));
+                }
             }
         }
 
@@ -136,16 +145,20 @@ impl Session {
                 self.playlist.set_current(id);
                 self.kbps = None;
                 if let (Some(info), Some(entry)) = (&status.info, self.playlist.get_mut(id)) {
-                    if let Some(title) = info.display_title() {
+                    // A stream may already have announced its song; the station name only
+                    // fills in until it does.
+                    let is_stream = matches!(entry.track.location, Location::Url(_));
+                    if let Some(title) = info.display_title()
+                        && !(is_stream && entry.track.title.is_some())
+                    {
                         entry.track.title = Some(title);
                     }
                     entry.track.duration = info.duration.or(entry.track.duration);
                     self.revision += 1;
-                    if let (Location::File(path), Some(duration)) =
-                        (&entry.track.location, info.duration)
-                    {
-                        self.kbps = estimate_kbps(path, duration);
-                    }
+                    self.kbps = match (&entry.track.location, info.duration) {
+                        (Location::File(path), Some(duration)) => estimate_kbps(path, duration),
+                        _ => info.bitrate_kbps,
+                    };
                 }
                 // Queue what follows, for a gapless transition.
                 self.player.set_next(self.next_queued());
@@ -285,6 +298,25 @@ impl Session {
         }
     }
 
+    /// Adds an internet stream; with `play`, plays it right away.
+    pub fn add_url(&mut self, url: &str, play: bool) {
+        let id = self
+            .playlist
+            .push(Track::new(Location::Url(url.trim().to_owned())));
+        self.playlist_changed();
+        if play {
+            self.failures = 0;
+            self.play_entry(id);
+        }
+    }
+
+    /// Whether `id` is an internet stream.
+    pub fn is_stream(&self, id: EntryId) -> bool {
+        self.playlist
+            .get(id)
+            .is_some_and(|e| matches!(e.track.location, Location::Url(_)))
+    }
+
     /// Replaces the playlist with `paths` without starting playback.
     pub fn replace(&mut self, paths: &[PathBuf]) {
         let mut playlist = Playlist::new();
@@ -404,8 +436,8 @@ pub fn seed() -> u64 {
 pub fn add_path(playlist: &mut Playlist, arg: &str) {
     let path = match Location::parse(arg, None) {
         Location::File(path) => path,
-        Location::Url(url) => {
-            eprintln!("skipping {url}: internet streams arrive in a later version");
+        url @ Location::Url(_) => {
+            playlist.push(Track::new(url));
             return;
         }
     };
@@ -425,20 +457,8 @@ pub fn add_path(playlist: &mut Playlist, arg: &str) {
             }
         };
         let base = path.parent().unwrap_or(Path::new("."));
-        let mut skipped_streams = 0;
         for track in format.parse(&text, base) {
-            match track.location {
-                Location::File(_) => {
-                    playlist.push(track);
-                }
-                Location::Url(_) => skipped_streams += 1,
-            }
-        }
-        if skipped_streams > 0 {
-            eprintln!(
-                "skipped {skipped_streams} internet streams in {}",
-                path.display()
-            );
+            playlist.push(track);
         }
     } else if path.is_file() {
         playlist.push(Track::new(Location::File(path)));

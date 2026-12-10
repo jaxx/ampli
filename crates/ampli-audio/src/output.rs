@@ -15,6 +15,8 @@ use crate::AudioError;
 /// How much decoded audio may sit between the decoder and the device. This is also the delay
 /// before EQ changes are heard.
 const BUFFER_SECONDS: f32 = 0.5;
+/// How many played samples (mono) the visualization tap keeps when nobody reads them.
+const VIS_SECONDS: f32 = 0.25;
 
 /// State shared by the control side, the engine thread and the audio callback.
 #[derive(Debug)]
@@ -80,7 +82,7 @@ pub(crate) struct Output {
 pub(crate) fn open(
     shared: Arc<Shared>,
     on_error: impl FnMut(String) + Send + 'static,
-) -> Result<(Output, Producer<f32>), AudioError> {
+) -> Result<(Output, Producer<f32>, Consumer<f32>), AudioError> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or(AudioError::NoOutputDevice)?;
@@ -91,10 +93,12 @@ pub(crate) fn open(
     let channels = usize::from(config.channels);
     let capacity = (sample_rate as f32 * BUFFER_SECONDS) as usize * channels;
     let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+    let (vis_producer, vis_consumer) =
+        RingBuffer::<f32>::new((sample_rate as f32 * VIS_SECONDS) as usize);
 
     macro_rules! build {
         ($t:ty) => {
-            build_stream::<$t>(&device, config, consumer, shared, on_error)?
+            build_stream::<$t>(&device, config, consumer, vis_producer, shared, on_error)?
         };
     }
     let stream = match format {
@@ -116,6 +120,7 @@ pub(crate) fn open(
             channels,
         },
         producer,
+        vis_consumer,
     ))
 }
 
@@ -123,6 +128,7 @@ fn build_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
     mut consumer: Consumer<f32>,
+    mut vis: Producer<f32>,
     shared: Arc<Shared>,
     mut on_error: impl FnMut(String) + Send + 'static,
 ) -> Result<cpal::Stream, AudioError>
@@ -133,7 +139,7 @@ where
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            fill(data, channels, &mut consumer, &shared);
+            fill(data, channels, &mut consumer, &mut vis, &shared);
         },
         move |err| on_error(err.to_string()),
         None,
@@ -141,9 +147,15 @@ where
     Ok(stream)
 }
 
-/// The real-time callback body.
-fn fill<T>(data: &mut [T], channels: usize, consumer: &mut Consumer<f32>, shared: &Shared)
-where
+/// The real-time callback body. A mono mix of what is played (before volume) goes to `vis`;
+/// it is dropped when the visualization does not keep up.
+fn fill<T>(
+    data: &mut [T],
+    channels: usize,
+    consumer: &mut Consumer<f32>,
+    vis: &mut Producer<f32>,
+    shared: &Shared,
+) where
     T: Sample + FromSample<f32>,
 {
     if shared.flush_requested.load(Ordering::Acquire) {
@@ -166,6 +178,18 @@ where
             let (left, right) = shared.gains();
             let mono = shared.volume();
             let (a, b) = chunk.as_slices();
+            let mixed = channels.min(2);
+            let (mut sum, mut n) = (0.0, 0);
+            for &s in a.iter().chain(b) {
+                if n < mixed {
+                    sum += s;
+                }
+                n += 1;
+                if n == channels {
+                    let _ = vis.push(sum / mixed as f32);
+                    (sum, n) = (0.0, 0);
+                }
+            }
             for (i, (out, &s)) in data.iter_mut().zip(a.iter().chain(b)).enumerate() {
                 let gain = match (channels, i % channels) {
                     (1, _) => mono,
@@ -196,13 +220,17 @@ mod tests {
         let (mut producer, mut consumer) = RingBuffer::<f32>::new(16);
         for _ in 0..2 {
             producer.push(0.5).unwrap();
-            producer.push(0.5).unwrap();
+            producer.push(0.1).unwrap();
         }
+        let (mut vis, mut played) = RingBuffer::<f32>::new(8);
         let shared = Shared::new();
         shared.set_balance(-1.0); // hard left
         let mut out = [1.0f32; 6];
-        fill(&mut out, 2, &mut consumer, &shared);
+        fill(&mut out, 2, &mut consumer, &mut vis, &shared);
         assert_eq!(out, [0.5, 0.0, 0.5, 0.0, 0.0, 0.0]);
+        // The visualization gets the mono mix, before volume and balance.
+        assert_eq!(played.slots(), 2);
+        assert!((played.pop().unwrap() - 0.3).abs() < 1e-6);
         assert_eq!(shared.consumed_frames.load(Ordering::Relaxed), 2);
     }
 
@@ -214,7 +242,13 @@ mod tests {
         let shared = Shared::new();
         shared.paused.store(true, Ordering::Relaxed);
         let mut out = [1.0f32; 2];
-        fill(&mut out, 2, &mut consumer, &shared);
+        fill(
+            &mut out,
+            2,
+            &mut consumer,
+            &mut RingBuffer::new(8).0,
+            &shared,
+        );
         assert_eq!(out, [0.0, 0.0]);
         assert_eq!(consumer.slots(), 2);
     }
@@ -228,7 +262,13 @@ mod tests {
         let shared = Shared::new();
         shared.flush_requested.store(true, Ordering::Relaxed);
         let mut out = [1.0f32; 2];
-        fill(&mut out, 2, &mut consumer, &shared);
+        fill(
+            &mut out,
+            2,
+            &mut consumer,
+            &mut RingBuffer::new(8).0,
+            &shared,
+        );
         assert_eq!(out, [0.0, 0.0]);
         assert!(!shared.flush_requested.load(Ordering::Relaxed));
         assert_eq!(shared.consumed_frames.load(Ordering::Relaxed), 4);

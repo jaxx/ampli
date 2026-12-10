@@ -2,6 +2,7 @@
 
 mod cli;
 mod gui;
+mod media;
 mod session;
 mod settings;
 
@@ -18,11 +19,12 @@ use crate::settings::{Settings, config_dir, write_atomically};
 fn usage() -> String {
     format!(
         "ampli {}\n\n\
-         Usage: ampli [--skin <file.wsz|folder>] [--cli] [files, folders or playlists]...\n\n\
+         Usage: ampli [--skin <file.wsz|folder>] [--cli] [files, folders, playlists or URLs]...\n\n\
          Opens the player window. Drop audio files, folders or .wsz skins on it.\n\
          Keys: z/x/c/v/b previous/play/pause/stop/next, arrows seek and volume,\n\
          s shuffle, r repeat, Alt+G equalizer, Alt+E playlist, Ctrl+D double size,\n\
-         Ctrl+W windowshade. Settings and the playlist are kept between runs.\n\n\
+         Ctrl+W windowshade, Ctrl+L internet stream, Ctrl+P preferences. Right-click any\n\
+         window for more. Settings and the playlist are kept between runs.\n\n\
          --cli runs the line-based player instead.\n\n{}",
         ampli_core::VERSION,
         cli::HELP
@@ -121,7 +123,13 @@ fn run_gui(mut session: Session, skin_path: Option<PathBuf>, has_inputs: bool) -
         .as_deref()
         .map(gui::load_imported_presets)
         .unwrap_or_default();
-    let mut gui = gui::Gui::new(session, settings.eq_auto, imported);
+    let mut gui = gui::Gui::new(
+        session,
+        settings.eq_auto,
+        imported,
+        settings.prefs,
+        dir.as_deref(),
+    );
     let result = ampli_ui::run(&mut gui, skin, &mut settings.layout);
 
     if let Some(dir) = &dir {
@@ -130,6 +138,7 @@ fn run_gui(mut session: Session, skin_path: Option<PathBuf>, has_inputs: bool) -
         settings.balance = s.player.balance();
         settings.eq = s.player.eq();
         settings.eq_auto = gui.eq_auto;
+        settings.prefs = gui.prefs;
         settings.shuffle = s.playlist.shuffle();
         settings.repeat = s.playlist.repeat();
         settings.current = s

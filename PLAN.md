@@ -144,7 +144,8 @@ Key design rules:
 - [x] Window dragging; windowshade mode (Ctrl+W or the title-bar button)
 - [x] Drag and drop: audio files/folders/playlists replace the playlist; `.wsz` files switch skin
 - [x] File dialog for the eject button; options menu (done in phase 3)
-- [ ] Visualizer (phase 4); `region.txt` window shapes and skin cursors
+- [x] Visualizer (done in phase 4)
+- [ ] `region.txt` window shapes and skin cursors
 - **Milestone: plays music with a classic skin loaded** (`ampli --skin file.wsz music/`). Verified with the
   built-in skin and generated test archives; still to verify against real-world `.wsz` skins
 
@@ -161,18 +162,29 @@ Key design rules:
       stay attached through windowshade and double size
 - [x] Settings kept between runs: window positions/state, skin, volume, balance, shuffle/repeat, EQ, the playlist
 - [x] Keyboard shortcuts in every window (Alt+G equalizer, Alt+E playlist); media keys while an ampli window is focused
-- [ ] Global media keys (when another app has the focus): needs a per-OS integration (SMTC / MPRIS / MediaPlayer
-      framework), planned with phase 4 polish
+- [x] Global media keys (when another app has the focus): done in phase 4 through the system media controls
 - [ ] "Auto" EQ (per-track presets) is stored and shown but has no effect yet
 - **Milestone: the three classic windows work together.** Verified live on Windows (docking, snapping, resize,
   shade, double size, presets popup, double-click play, settings restore); not yet tested on Linux or macOS
 
 ### Phase 4: Visualizer & polish (2 weeks)
-- [ ] Audio tap → FFT → classic spectrum analyzer (bars + peaks) and oscilloscope, using `viscolor.txt`
-- [ ] Internet radio: HTTP streams + ICY metadata
-- [ ] Crossfade, ReplayGain
-- [ ] Context menus, preferences dialog, "about"
-- [ ] Skin browser / hot-swap skins
+- [x] Audio tap → FFT → classic spectrum analyzer (thick/thin bars, peaks, falloff speeds) and oscilloscope, in the
+      skin's `viscolor.txt` colors; click the display to switch modes, right-click for its menu
+- [x] Internet radio: HTTP/HTTPS streams (MP3, AAC, Ogg, FLAC, WAV), `.pls`/`.m3u` station links, ICY metadata
+      titles, 2 s prebuffer; "Add URL" / Ctrl+L box (offers an address from the clipboard); URLs on the command
+      line and in playlists
+- [x] Crossfade on automatic track changes (equal-power, 1–10 s); ReplayGain (track/album, preamp, clip prevention)
+- [x] Context menus (right-click any window, playlist entries, visualizer), submenus, preferences window,
+      "about", always on top, snapping on/off
+- [x] Skin browser: the skins menu lists the `skins` folder in the config folder; skins switch live
+- [x] System media controls (souvlaki: Windows SMTC, MPRIS, macOS): global media keys and the OS overlay
+- [ ] Stream titles appear about 2 s before their song is heard (the decoder reads ahead); old Shoutcast v1
+      servers that answer `ICY 200 OK` instead of HTTP are not supported; no reconnect after a dropped stream
+- [ ] Crossfade applies to automatic transitions only (not to manual next/previous, not into streams)
+- **Milestone: polished everyday player.** Verified live on Windows: analyzer and oscilloscope, context menu and
+  submenus, preferences (saved between runs), a local ICY stream with changing titles, crossfade between two files.
+  Not verified live: global media keys from another application (the controls start without errors), the skins
+  folder menu, real internet stations (tested against local servers only), Linux and macOS
 
 ### Phase 5: Extensibility (open-ended)
 - [ ] Rust plugin API (input, DSP, visualization, general) with `abi_stable`

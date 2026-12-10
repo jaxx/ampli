@@ -2,14 +2,16 @@
 //!
 //! Stored in the user's config folder (`%APPDATA%\ampli`, `~/Library/Application Support/
 //! ampli` or `$XDG_CONFIG_HOME/ampli`), or in `$AMPLI_CONFIG_DIR` when set. `ampli.ini`
-//! holds the settings, `playlist.m3u` the playlist and `presets.eqf` imported EQ presets.
+//! holds the settings, `playlist.m3u8` the playlist, `presets.eqf` imported EQ presets, and the `skins` folder the
+//! skins offered in the skins menu.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use ampli_core::{EqSettings, RepeatMode};
-use ampli_ui::Layout;
+use ampli_ui::{GainMode, Layout, Preferences};
+use ampli_vis::{Falloff, VisMode};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -22,6 +24,7 @@ pub struct Settings {
     pub eq_auto: bool,
     /// Index of the current playlist entry.
     pub current: Option<usize>,
+    pub prefs: Preferences,
 }
 
 impl Default for Settings {
@@ -39,6 +42,7 @@ impl Default for Settings {
             eq: EqSettings::default(),
             eq_auto: false,
             current: None,
+            prefs: Preferences::default(),
         }
     }
 }
@@ -146,6 +150,41 @@ impl Settings {
             }
         }
         s.eq = s.eq.clamped();
+
+        let p = &mut s.prefs;
+        if let Some(secs) = get("preferences.crossfade").and_then(|v| v.parse::<u8>().ok()) {
+            p.crossfade_secs = secs.min(30);
+        }
+        p.replay_gain = match get("preferences.replay_gain") {
+            Some("track") => GainMode::Track,
+            Some("album") => GainMode::Album,
+            _ => GainMode::Off,
+        };
+        if let Some(db) = get("preferences.replay_gain_preamp").and_then(|v| v.parse::<i8>().ok()) {
+            p.replay_gain_preamp_db = db.clamp(-15, 15);
+        }
+        flag("preferences.always_on_top", &mut p.always_on_top);
+        flag("preferences.snap_windows", &mut p.snap_windows);
+        flag(
+            "preferences.system_media_controls",
+            &mut p.system_media_controls,
+        );
+        if let Some(mode) = get("visualizer.mode") {
+            p.vis.mode = match mode {
+                "oscilloscope" => VisMode::Oscilloscope,
+                "off" => VisMode::Off,
+                _ => VisMode::Spectrum,
+            };
+        }
+        flag("visualizer.thick_bars", &mut p.vis.thick_bars);
+        flag("visualizer.peaks", &mut p.vis.peaks);
+        if let Some(falloff) = get("visualizer.falloff") {
+            p.vis.falloff = match falloff {
+                "slow" => Falloff::Slow,
+                "fast" => Falloff::Fast,
+                _ => Falloff::Medium,
+            };
+        }
         s
     }
 
@@ -189,6 +228,34 @@ impl Settings {
         let _ = writeln!(out, "preamp = {:.1}", self.eq.preamp_db);
         let bands: Vec<String> = self.eq.bands_db.iter().map(|b| format!("{b:.1}")).collect();
         let _ = writeln!(out, "bands = {}", bands.join(","));
+        let p = &self.prefs;
+        let _ = writeln!(out, "\n[preferences]");
+        let _ = writeln!(out, "crossfade = {}", p.crossfade_secs);
+        let gain = match p.replay_gain {
+            GainMode::Off => "off",
+            GainMode::Track => "track",
+            GainMode::Album => "album",
+        };
+        let _ = writeln!(out, "replay_gain = {gain}");
+        let _ = writeln!(out, "replay_gain_preamp = {}", p.replay_gain_preamp_db);
+        let _ = writeln!(out, "always_on_top = {}", p.always_on_top);
+        let _ = writeln!(out, "snap_windows = {}", p.snap_windows);
+        let _ = writeln!(out, "system_media_controls = {}", p.system_media_controls);
+        let _ = writeln!(out, "\n[visualizer]");
+        let mode = match p.vis.mode {
+            VisMode::Spectrum => "spectrum",
+            VisMode::Oscilloscope => "oscilloscope",
+            VisMode::Off => "off",
+        };
+        let _ = writeln!(out, "mode = {mode}");
+        let _ = writeln!(out, "thick_bars = {}", p.vis.thick_bars);
+        let _ = writeln!(out, "peaks = {}", p.vis.peaks);
+        let falloff = match p.vis.falloff {
+            Falloff::Slow => "slow",
+            Falloff::Medium => "medium",
+            Falloff::Fast => "fast",
+        };
+        let _ = writeln!(out, "falloff = {falloff}");
         out
     }
 
@@ -228,6 +295,14 @@ mod tests {
         s.eq.enabled = true;
         s.eq.bands_db[3] = 4.5;
         s.current = Some(7);
+        s.prefs.crossfade_secs = 4;
+        s.prefs.replay_gain = GainMode::Album;
+        s.prefs.replay_gain_preamp_db = -3;
+        s.prefs.always_on_top = true;
+        s.prefs.system_media_controls = false;
+        s.prefs.vis.mode = VisMode::Oscilloscope;
+        s.prefs.vis.falloff = Falloff::Fast;
+        s.prefs.vis.peaks = false;
         assert_eq!(Settings::parse(&s.to_ini()), s);
     }
 

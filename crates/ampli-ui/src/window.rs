@@ -9,17 +9,19 @@ use std::time::{Duration, Instant};
 use ampli_skin::{Bitmap, Rect, Skin};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
+use crate::dialog::{PrefsWindow, PromptWindow};
 use crate::dock;
 use crate::eq_window::EqWindow;
 use crate::main_window::MainWindow;
 use crate::menu::{Menu, MenuItem};
 use crate::playlist_window::PlaylistWindow;
-use crate::view::{Action, Key, MenuKind, Pane, Pointer, View};
+use crate::view::{Action, Key, MenuKind, Pane, Pointer, Preferences, View};
+use ampli_vis::{Falloff, VisMode};
 
 /// Time between frames when nothing else happens.
 const FRAME: Duration = Duration::from_millis(33);
@@ -35,8 +37,15 @@ pub trait Controller {
     fn open(&mut self, paths: Vec<PathBuf>);
     /// Files dropped on the playlist window: append.
     fn enqueue(&mut self, paths: Vec<PathBuf>);
-    /// Items of an application menu (all but [`MenuKind::Options`], which the UI builds).
+    /// Items of the application's menus: equalizer presets and the playlist's sort and
+    /// remove menus. The UI builds the others.
     fn menu(&mut self, kind: MenuKind) -> Vec<MenuItem>;
+    /// Skin files to offer in the skins menu.
+    fn skins(&mut self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// The main window exists; e.g. to connect system media controls to it.
+    fn main_window_created(&mut self, _window: &dyn winit::raw_window_handle::HasWindowHandle) {}
     /// Asks the user for a skin file.
     fn choose_skin(&mut self) -> Option<PathBuf> {
         None
@@ -95,10 +104,13 @@ pub fn run<C: Controller>(
         main,
         eq,
         pl,
-        hosts: [None, None, None],
-        open: [true, false, false],
+        prefs: PrefsWindow::new(),
+        prompt: PromptWindow::new(),
+        hosts: [None, None, None, None, None],
+        open: [true, false, false, false, false],
         popup: None,
-        cursor: [PhysicalPosition::new(0.0, 0.0); 3],
+        cursor: [PhysicalPosition::new(0.0, 0.0); KINDS.len()],
+        always_on_top: false,
         modifiers: ModifiersState::empty(),
         dropped: Vec::new(),
         last_frame: Instant::now(),
@@ -118,9 +130,24 @@ enum Kind {
     Main = 0,
     Equalizer = 1,
     Playlist = 2,
+    Preferences = 3,
+    Prompt = 4,
 }
 
-const KINDS: [Kind; 3] = [Kind::Main, Kind::Equalizer, Kind::Playlist];
+const KINDS: [Kind; 5] = [
+    Kind::Main,
+    Kind::Equalizer,
+    Kind::Playlist,
+    Kind::Preferences,
+    Kind::Prompt,
+];
+
+impl Kind {
+    /// The classic windows dock and snap; dialogs float on their own.
+    fn docks(self) -> bool {
+        matches!(self, Kind::Main | Kind::Equalizer | Kind::Playlist)
+    }
+}
 
 /// A native window with its drawing surface.
 struct Host {
@@ -213,11 +240,15 @@ struct App<'a, C> {
     main: MainWindow,
     eq: EqWindow,
     pl: PlaylistWindow,
-    hosts: [Option<Host>; 3],
+    prefs: PrefsWindow,
+    prompt: PromptWindow,
+    hosts: [Option<Host>; 5],
     /// Which windows are shown.
-    open: [bool; 3],
+    open: [bool; 5],
     popup: Option<Popup>,
-    cursor: [PhysicalPosition<f64>; 3],
+    cursor: [PhysicalPosition<f64>; 5],
+    /// The window level currently applied.
+    always_on_top: bool,
     modifiers: ModifiersState,
     dropped: Vec<(Kind, PathBuf)>,
     last_frame: Instant,
@@ -234,6 +265,8 @@ impl<C: Controller> App<'_, C> {
             Kind::Main => &self.main,
             Kind::Equalizer => &self.eq,
             Kind::Playlist => &self.pl,
+            Kind::Preferences => &self.prefs,
+            Kind::Prompt => &self.prompt,
         }
     }
 
@@ -242,6 +275,8 @@ impl<C: Controller> App<'_, C> {
             Kind::Main => &mut self.main,
             Kind::Equalizer => &mut self.eq,
             Kind::Playlist => &mut self.pl,
+            Kind::Preferences => &mut self.prefs,
+            Kind::Prompt => &mut self.prompt,
         }
     }
 
@@ -292,11 +327,11 @@ impl<C: Controller> App<'_, C> {
         ))
     }
 
-    /// Rectangles of the shown windows.
+    /// Rectangles of the shown windows that dock.
     fn shown_rects(&self) -> Vec<(Kind, Rect)> {
         KINDS
             .into_iter()
-            .filter(|&k| self.open[k as usize])
+            .filter(|&k| k.docks() && self.open[k as usize])
             .filter_map(|k| Some((k, self.rect(k)?)))
             .collect()
     }
@@ -370,6 +405,7 @@ impl<C: Controller> App<'_, C> {
             Kind::Main => app.main.shade = !app.main.shade,
             Kind::Equalizer => app.eq.shade = !app.eq.shade,
             Kind::Playlist => app.pl.shade = !app.pl.shade,
+            Kind::Preferences | Kind::Prompt => {}
         });
     }
 
@@ -477,8 +513,11 @@ impl<C: Controller> App<'_, C> {
                 Rect::new(p.x, p.y, s.width as i32, s.height as i32)
             });
         let rects: Vec<Rect> = proposed.iter().map(|&(_, r)| r).collect();
-        let distance = dock::SNAP_DISTANCE * self.scale();
-        let (sx, sy) = dock::snap(&rects, &others, screen, distance);
+        let (sx, sy) = if self.view.prefs.snap_windows && kind.docks() {
+            dock::snap(&rects, &others, screen, dock::SNAP_DISTANCE * self.scale())
+        } else {
+            (0, 0)
+        };
         for (k, r) in proposed {
             self.move_window(k, r.x + sx, r.y + sy);
         }
@@ -499,31 +538,176 @@ impl<C: Controller> App<'_, C> {
                 Action::ToggleDoubleSize,
                 self.main.double_size,
             ),
+            MenuItem::checked(
+                "Always on top",
+                Action::SetPreferences(Preferences {
+                    always_on_top: !self.view.prefs.always_on_top,
+                    ..self.view.prefs
+                }),
+                self.view.prefs.always_on_top,
+            ),
             MenuItem::checked("Repeat", Action::ToggleRepeat, self.view.repeat),
             MenuItem::checked("Shuffle", Action::ToggleShuffle, self.view.shuffle),
             MenuItem::Separator,
-            MenuItem::new("Load skin...", Action::LoadSkin),
-            MenuItem::checked(
-                "Built-in skin",
-                Action::BuiltinSkin,
-                self.layout.skin.is_none(),
-            ),
+            MenuItem::new("Skins >", Action::OpenMenu(MenuKind::Skins)),
+            MenuItem::new("Visualizer >", Action::OpenMenu(MenuKind::Visualizer)),
+            MenuItem::new("Preferences...", Action::ShowPreferences),
             MenuItem::Separator,
             MenuItem::new("Exit", Action::Close),
         ]
     }
 
-    fn open_menu(&mut self, kind: MenuRequest, event_loop: &ActiveEventLoop) {
+    /// The right-click menu of every window.
+    fn context_menu(&self) -> Vec<MenuItem> {
+        let open = |k: Kind| self.open[k as usize];
+        vec![
+            MenuItem::new("Play file...", Action::Eject),
+            MenuItem::new(
+                "Play internet stream...",
+                Action::OpenUrlPrompt { play: true },
+            ),
+            MenuItem::Separator,
+            MenuItem::new("Previous", Action::Previous),
+            MenuItem::new("Play", Action::Play),
+            MenuItem::new("Pause", Action::Pause),
+            MenuItem::new("Stop", Action::Stop),
+            MenuItem::new("Next", Action::Next),
+            MenuItem::Separator,
+            MenuItem::checked("Equalizer", Action::ToggleEqualizer, open(Kind::Equalizer)),
+            MenuItem::checked(
+                "Playlist editor",
+                Action::TogglePlaylist,
+                open(Kind::Playlist),
+            ),
+            MenuItem::new("Skins >", Action::OpenMenu(MenuKind::Skins)),
+            MenuItem::new("Visualizer >", Action::OpenMenu(MenuKind::Visualizer)),
+            MenuItem::new("Options >", Action::OpenMenu(MenuKind::Options)),
+            MenuItem::new("Preferences...", Action::ShowPreferences),
+            MenuItem::Separator,
+            MenuItem::new("About ampli...", Action::About),
+            MenuItem::new("Exit", Action::Close),
+        ]
+    }
+
+    fn visualizer_menu(&self) -> Vec<MenuItem> {
+        let prefs = self.view.prefs;
+        let vis = prefs.vis;
+        let with = |change: &dyn Fn(&mut Preferences)| {
+            let mut p = prefs;
+            change(&mut p);
+            Action::SetPreferences(p)
+        };
+        let mut items = Vec::new();
+        for (label, mode) in [
+            ("Spectrum analyzer", VisMode::Spectrum),
+            ("Oscilloscope", VisMode::Oscilloscope),
+            ("Off", VisMode::Off),
+        ] {
+            items.push(MenuItem::checked(
+                label,
+                with(&|p| p.vis.mode = mode),
+                vis.mode == mode,
+            ));
+        }
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::checked(
+            "Thick bars",
+            with(&|p| p.vis.thick_bars = !vis.thick_bars),
+            vis.thick_bars,
+        ));
+        items.push(MenuItem::checked(
+            "Peaks",
+            with(&|p| p.vis.peaks = !vis.peaks),
+            vis.peaks,
+        ));
+        items.push(MenuItem::Separator);
+        for (label, falloff) in [
+            ("Slow falloff", Falloff::Slow),
+            ("Medium falloff", Falloff::Medium),
+            ("Fast falloff", Falloff::Fast),
+        ] {
+            items.push(MenuItem::checked(
+                label,
+                with(&|p| p.vis.falloff = falloff),
+                vis.falloff == falloff,
+            ));
+        }
+        items
+    }
+
+    fn skins_menu(&mut self) -> Vec<MenuItem> {
+        let current = self.layout.skin.clone();
+        let mut skins = self.controller.skins();
+        if let Some(path) = &current
+            && !skins.contains(path)
+        {
+            skins.push(path.clone());
+        }
+        let mut items = vec![MenuItem::checked(
+            "ampli (built-in)",
+            Action::SelectSkin(None),
+            current.is_none(),
+        )];
+        for path in skins {
+            let name = path.file_stem().map_or_else(
+                || path.display().to_string(),
+                |s| s.to_string_lossy().into(),
+            );
+            let checked = current.as_ref() == Some(&path);
+            items.push(MenuItem::checked(
+                name,
+                Action::SelectSkin(Some(path)),
+                checked,
+            ));
+        }
+        items.extend([
+            MenuItem::Separator,
+            MenuItem::new("Load skin...", Action::LoadSkin),
+            MenuItem::new("Open skins folder", Action::OpenSkinsFolder),
+        ]);
+        items
+    }
+
+    fn playlist_items_menu(&self) -> Vec<MenuItem> {
+        let selection = self.pl.selection(&self.view.playlist.rows);
+        let Some(&first) = selection.first() else {
+            return Vec::new();
+        };
+        vec![
+            MenuItem::new("Play", Action::PlayEntry(first)),
+            MenuItem::new("Remove", Action::RemoveEntries(selection.clone())),
+            MenuItem::new("Crop", Action::CropEntries(selection.clone())),
+            MenuItem::new("File info...", Action::FileInfo(selection)),
+            MenuItem::Separator,
+            MenuItem::new("Add files...", Action::AddFiles),
+            MenuItem::new("Add folder...", Action::AddFolder),
+            MenuItem::new("Add internet stream...", Action::AddUrl),
+            MenuItem::Separator,
+            MenuItem::new("Sort >", Action::OpenMenu(MenuKind::PlaylistSort)),
+        ]
+    }
+
+    /// Opens a menu at the pointer, or at `at` (screen pixels) for a menu opened from a menu.
+    fn open_menu(
+        &mut self,
+        kind: MenuRequest,
+        at: Option<PhysicalPosition<f64>>,
+        event_loop: &ActiveEventLoop,
+    ) {
         let MenuRequest(menu_kind, source) = kind;
         let items = match menu_kind {
             MenuKind::Options => self.options_menu(),
+            MenuKind::Context => self.context_menu(),
+            MenuKind::Visualizer => self.visualizer_menu(),
+            MenuKind::Skins => self.skins_menu(),
+            MenuKind::PlaylistItems => self.playlist_items_menu(),
             other => self.controller.menu(other),
         };
         if items.is_empty() {
             return;
         }
         let menu = Menu::new(items);
-        let Some(at) = self.screen_cursor(source) else {
+        let Some(at) = at.or_else(|| self.screen_cursor(source)) else {
             return;
         };
         let s = self.scale();
@@ -602,6 +786,17 @@ impl<C: Controller> App<'_, C> {
     }
 
     fn apply(&mut self, action: Action, source: Kind, event_loop: &ActiveEventLoop) {
+        self.apply_at(action, source, None, event_loop);
+    }
+
+    /// Like [`App::apply`]; menus open at `at` (screen pixels) if given.
+    fn apply_at(
+        &mut self,
+        action: Action,
+        source: Kind,
+        at: Option<PhysicalPosition<f64>>,
+        event_loop: &ActiveEventLoop,
+    ) {
         match action {
             Action::Close => event_loop.exit(),
             Action::Minimize => {
@@ -621,35 +816,141 @@ impl<C: Controller> App<'_, C> {
             }
             Action::DragWindow => self.start_drag(source, false),
             Action::ResizeWindow => self.start_drag(source, true),
-            Action::OpenMenu(kind) => self.open_menu(MenuRequest(kind, source), event_loop),
+            Action::OpenMenu(kind) => self.open_menu(MenuRequest(kind, source), at, event_loop),
             Action::LoadSkin => {
                 if let Some(path) = self.controller.choose_skin() {
                     self.load_skin(path);
                 }
             }
-            Action::BuiltinSkin => {
+            Action::SelectSkin(Some(path)) => self.load_skin(path),
+            Action::SelectSkin(None) => {
                 self.skin = Skin::builtin();
                 self.layout.skin = None;
+            }
+            Action::AddUrl => self.apply(Action::OpenUrlPrompt { play: false }, source, event_loop),
+            Action::OpenUrlPrompt { play } => {
+                // Most people copy a station's address from a web page: offer it.
+                let clipboard = self
+                    .clipboard_text()
+                    .filter(|t| {
+                        let t = t.trim().to_ascii_lowercase();
+                        (t.starts_with("http://") || t.starts_with("https://")) && !t.contains('\n')
+                    })
+                    .unwrap_or_default();
+                self.prompt.open(play, &clipboard);
+                self.show_dialog(Kind::Prompt, event_loop);
+            }
+            Action::ShowPreferences => self.show_dialog(Kind::Preferences, event_loop),
+            Action::CloseDialog => {
+                if !source.docks() {
+                    self.set_open(source, false);
+                }
+            }
+            Action::UrlEntered { url, play } => {
+                self.set_open(Kind::Prompt, false);
+                self.controller.handle(Action::UrlEntered { url, play });
+            }
+            Action::SetPreferences(prefs) => {
+                self.controller.handle(Action::SetPreferences(prefs));
+                // Show the change right away instead of on the next frame.
+                self.view = self.controller.view();
+                self.apply_window_level();
             }
             other => self.controller.handle(other),
         }
         self.request_redraw();
     }
 
-    fn key_action(&mut self, key: &WinitKey, focused: Kind) -> Option<Action> {
+    fn clipboard_text(&self) -> Option<String> {
+        arboard::Clipboard::new().ok()?.get_text().ok()
+    }
+
+    /// Shows a dialog window, creating it on first use, centered over the main window.
+    fn show_dialog(&mut self, kind: Kind, event_loop: &ActiveEventLoop) {
+        if self.host(kind).is_none() {
+            let size = self.physical_size(kind);
+            let main = self
+                .rect(Kind::Main)
+                .unwrap_or(Rect::new(100, 100, 275, 116));
+            let x = main.x + (main.w - size.width as i32) / 2;
+            let y = main.y + (main.h - size.height as i32) / 2;
+            let title = match kind {
+                Kind::Prompt => "ampli: internet stream",
+                _ => "ampli preferences",
+            };
+            let mut attributes = self
+                .child_attributes(Kind::Main)
+                .with_title(title)
+                .with_position(PhysicalPosition::new(x, y.max(0)))
+                .with_inner_size(size);
+            if self.always_on_top {
+                attributes = attributes.with_window_level(WindowLevel::AlwaysOnTop);
+            }
+            match Host::new(event_loop, attributes) {
+                Ok(host) => self.hosts[kind as usize] = Some(host),
+                Err(e) => {
+                    self.controller.notify(format!("cannot open window: {e}"));
+                    return;
+                }
+            }
+        }
+        self.set_open(kind, true);
+    }
+
+    /// Keeps the windows' level in line with the "always on top" preference.
+    fn apply_window_level(&mut self) {
+        let on_top = self.view.prefs.always_on_top;
+        if on_top == self.always_on_top {
+            return;
+        }
+        self.always_on_top = on_top;
+        let level = if on_top {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        };
+        for host in self.hosts.iter().flatten() {
+            host.window.set_window_level(level);
+        }
+    }
+
+    fn key_action(&mut self, event: &KeyEvent, focused: Kind) -> Option<Action> {
+        let key = &event.logical_key;
         let ctrl = self.modifiers.control_key();
         let alt = self.modifiers.alt_key();
         let shift = self.modifiers.shift_key();
+        // Text for a text field.
+        if focused == Kind::Prompt
+            && !ctrl
+            && !alt
+            && let Some(text) = event
+                .text
+                .as_deref()
+                .filter(|t| t.chars().any(|c| !c.is_control()))
+        {
+            return self.pane_mut(focused).text(text);
+        }
+        if focused == Kind::Prompt
+            && ctrl
+            && matches!(key, WinitKey::Character(c) if c.eq_ignore_ascii_case("v"))
+        {
+            let text = self.clipboard_text().unwrap_or_default();
+            return self.pane_mut(focused).text(&text);
+        }
         // Keys the focused window handles itself.
         let pane_key = match key {
             WinitKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
             WinitKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+            WinitKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+            WinitKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
             WinitKey::Named(NamedKey::PageUp) => Some(Key::PageUp),
             WinitKey::Named(NamedKey::PageDown) => Some(Key::PageDown),
             WinitKey::Named(NamedKey::Home) => Some(Key::Home),
             WinitKey::Named(NamedKey::End) => Some(Key::End),
             WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
             WinitKey::Named(NamedKey::Delete) => Some(Key::Delete),
+            WinitKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+            WinitKey::Named(NamedKey::Escape) => Some(Key::Escape),
             WinitKey::Character(c) if ctrl && c.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
             _ => None,
         };
@@ -658,6 +959,9 @@ impl<C: Controller> App<'_, C> {
             if let Some(result) = self.pane_mut(focused).key(k, shift, &view) {
                 return result;
             }
+        }
+        if focused == Kind::Prompt {
+            return None;
         }
         Some(match key {
             WinitKey::Character(c) => match (c.to_ascii_lowercase().as_str(), ctrl, alt) {
@@ -672,6 +976,8 @@ impl<C: Controller> App<'_, C> {
                 ("g", false, true) => Action::ToggleEqualizer,
                 ("e", false, true) => Action::TogglePlaylist,
                 ("d", true, false) => Action::ToggleDoubleSize,
+                ("l", true, false) => Action::OpenUrlPrompt { play: true },
+                ("p", true, false) => Action::ShowPreferences,
                 ("w", true, false) => Action::ToggleShade,
                 _ => return None,
             },
@@ -679,7 +985,16 @@ impl<C: Controller> App<'_, C> {
             WinitKey::Named(NamedKey::ArrowRight) => Action::SeekBy(5.0),
             WinitKey::Named(NamedKey::ArrowUp) => Action::VolumeBy(0.02),
             WinitKey::Named(NamedKey::ArrowDown) => Action::VolumeBy(-0.02),
-            // Media keys, while an ampli window has the focus.
+            // Media keys, while an ampli window has the focus (unless the system media
+            // controls already deliver them).
+            WinitKey::Named(
+                NamedKey::MediaPlayPause
+                | NamedKey::MediaPlay
+                | NamedKey::MediaPause
+                | NamedKey::MediaStop
+                | NamedKey::MediaTrackNext
+                | NamedKey::MediaTrackPrevious,
+            ) if self.view.media_keys_handled => return None,
             WinitKey::Named(NamedKey::MediaPlayPause) => {
                 if self.view.transport == crate::Transport::Stopped {
                     Action::Play
@@ -794,8 +1109,15 @@ impl<C: Controller> App<'_, C> {
                 );
                 if let Some(action) = popup.menu.choose(x, y) {
                     let source = popup.source;
+                    // A menu chosen from a menu opens where the click was.
+                    let at = popup.host.position().map(|p| {
+                        PhysicalPosition::new(
+                            f64::from(p.x) + popup.cursor.x,
+                            f64::from(p.y) + popup.cursor.y,
+                        )
+                    });
                     self.popup = None;
-                    self.apply(action, source, event_loop);
+                    self.apply_at(action, source, at, event_loop);
                 }
             }
             _ => {}
@@ -813,6 +1135,10 @@ impl<C: Controller> App<'_, C> {
             None => main_attributes,
         };
         self.hosts[0] = Some(Host::new(event_loop, main_attributes)?);
+        if let Some(host) = self.host(Kind::Main) {
+            let window = Rc::clone(&host.window);
+            self.controller.main_window_created(window.as_ref());
+        }
         // The DPI scale is only known now.
         self.resize_window(Kind::Main);
         let main_pos = self
@@ -965,6 +1291,18 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
                 }
                 self.request_redraw();
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.popup = None;
+                let (pointer, view) = (self.pointer(kind, 1), self.view.clone());
+                if let Some(action) = self.pane_mut(kind).context_menu(pointer, &view) {
+                    self.apply(action, kind, event_loop);
+                }
+                self.request_redraw();
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -977,9 +1315,9 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
                 self.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if let Some(action) = self.key_action(&event.logical_key, kind) {
+                if let Some(action) = self.key_action(&event, kind) {
                     // Window keys (shade) apply to the main window, like the classic player.
-                    let target = if action == Action::ToggleShade {
+                    let target = if action == Action::ToggleShade && kind.docks() {
                         Kind::Main
                     } else {
                         kind
@@ -1005,6 +1343,7 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
                 self.pane_mut(kind).tick(dt);
             }
             self.view = self.controller.view();
+            self.apply_window_level();
             self.request_redraw();
             self.next_frame = now + FRAME;
         }

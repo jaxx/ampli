@@ -1,18 +1,26 @@
 //! Connects the skinned windows to the playback session: builds the [`View`], carries out
 //! actions, and asks the user for files through native dialogs.
 
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use ampli_audio::{PlayState, SUPPORTED_EXTENSIONS};
+use ampli_audio::{PlayState, ReplayGain, ReplayGainMode, SUPPORTED_EXTENSIONS};
 use ampli_core::{
     EqPreset, Location, RepeatMode, builtin_presets, format_time, parse_eqf, write_eqf,
 };
 use ampli_ui::{
-    Action, Controller, MenuItem, MenuKind, PlaylistRow, PlaylistView, SortKey, Transport, View,
+    Action, Controller, GainMode, MenuItem, MenuKind, PlaylistRow, PlaylistView, Preferences,
+    SortKey, Transport, View,
 };
+use ampli_vis::{Analyzer, VisFrame};
 
+use crate::media::{MediaCommand, MediaKeys, MediaState};
 use crate::session::{Notice, Reorder, Session};
+
+/// How long a message replaces the title in the main window.
+const MESSAGE_TIME: Duration = Duration::from_secs(5);
 
 pub struct Gui {
     pub session: Session,
@@ -23,12 +31,30 @@ pub struct Gui {
     pub imported: Vec<EqPreset>,
     rows: Rc<[PlaylistRow]>,
     rows_revision: Option<u64>,
+    pub prefs: Preferences,
+    /// Where the skins menu looks for skins.
+    skins_dir: Option<PathBuf>,
+    analyzer: Analyzer,
+    played: Vec<f32>,
+    last_frame: Instant,
+    /// A message shown instead of the title for a few seconds.
+    message: Option<(String, Instant)>,
+    /// The main window, for system media controls (Windows needs it).
+    window: Option<*mut c_void>,
+    media: Option<MediaKeys>,
 }
 
 const PLAYLIST_EXTENSIONS: [&str; 3] = ["m3u", "m3u8", "pls"];
 
 impl Gui {
-    pub fn new(session: Session, eq_auto: bool, imported: Vec<EqPreset>) -> Self {
+    pub fn new(
+        session: Session,
+        eq_auto: bool,
+        imported: Vec<EqPreset>,
+        prefs: Preferences,
+        config_dir: Option<&Path>,
+    ) -> Self {
+        let rate = session.player.output_format().0;
         let mut gui = Gui {
             session,
             eq_auto,
@@ -36,9 +62,116 @@ impl Gui {
             imported,
             rows: Rc::from(Vec::new()),
             rows_revision: None,
+            prefs,
+            skins_dir: config_dir.map(|d| d.join("skins")),
+            analyzer: Analyzer::new(rate),
+            played: Vec::new(),
+            last_frame: Instant::now(),
+            message: None,
+            window: None,
+            media: None,
         };
         gui.rebuild_presets();
+        gui.apply_prefs();
         gui
+    }
+
+    /// Hands the audio preferences to the player and starts or stops the media controls.
+    fn apply_prefs(&mut self) {
+        let p = self.prefs;
+        let player = &self.session.player;
+        player.set_crossfade(Duration::from_secs(u64::from(p.crossfade_secs)));
+        player.set_replay_gain(ReplayGain {
+            mode: match p.replay_gain {
+                GainMode::Off => ReplayGainMode::Off,
+                GainMode::Track => ReplayGainMode::Track,
+                GainMode::Album => ReplayGainMode::Album,
+            },
+            preamp_db: f32::from(p.replay_gain_preamp_db),
+        });
+        match (p.system_media_controls, self.media.is_some()) {
+            (true, false) if self.window.is_some() || !cfg!(windows) => {
+                match MediaKeys::new(self.window) {
+                    Ok(media) => self.media = Some(media),
+                    Err(e) => {
+                        eprintln!("system media controls unavailable: {e}");
+                        self.prefs.system_media_controls = false;
+                    }
+                }
+            }
+            (false, true) => self.media = None,
+            _ => {}
+        }
+    }
+
+    fn show_message(&mut self, message: String) {
+        eprintln!("{message}");
+        self.message = Some((message, Instant::now()));
+    }
+
+    fn media_command(&mut self, command: MediaCommand) {
+        let s = &mut self.session;
+        match command {
+            MediaCommand::Play => s.play(),
+            MediaCommand::Pause => {
+                if s.player.status().state == PlayState::Playing {
+                    s.toggle_pause();
+                }
+            }
+            MediaCommand::Toggle => {
+                if s.toggle_pause().is_none() {
+                    s.play();
+                }
+            }
+            MediaCommand::Stop => s.stop(),
+            MediaCommand::Next => {
+                s.next();
+            }
+            MediaCommand::Previous => s.previous(),
+            MediaCommand::SeekBy(seconds) => s.seek_by(seconds),
+            MediaCommand::SeekTo(position) => s.player.seek(position),
+            MediaCommand::Volume(v) => s.set_volume(v),
+            MediaCommand::Open(uri) => {
+                if uri.starts_with("http://") || uri.starts_with("https://") {
+                    s.add_url(&uri, true);
+                } else {
+                    s.replace_and_play(&[PathBuf::from(uri)]);
+                }
+            }
+        }
+    }
+
+    fn about(&self) {
+        let text = format!(
+            "ampli {}\n\nA music player for classic skins.\n\nLicensed under MIT OR Apache-2.0.\n\
+             Not affiliated with Winamp or Llama Group.",
+            ampli_core::VERSION
+        );
+        rfd::MessageDialog::new()
+            .set_title("About ampli")
+            .set_description(text)
+            .set_level(rfd::MessageLevel::Info)
+            .show();
+    }
+
+    fn open_skins_folder(&mut self) {
+        let Some(dir) = self.skins_dir.clone() else {
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.show_message(format!("cannot create {}: {e}", dir.display()));
+            return;
+        }
+        let opener = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(e) = std::process::Command::new(opener).arg(&dir).spawn() {
+            self.show_message(format!("cannot open {}: {e}", dir.display()));
+        }
     }
 
     fn rebuild_presets(&mut self) {
@@ -180,11 +313,19 @@ impl Controller for Gui {
     fn view(&mut self) -> View {
         for notice in self.session.poll() {
             match notice {
-                Notice::Failed { title, error } => eprintln!("cannot play {title}: {error}"),
-                Notice::NothingPlayable => eprintln!("nothing in the playlist can be played"),
-                Notice::Output(error) => eprintln!("audio output: {error}"),
-                Notice::NowPlaying(_) | Notice::Stopped => {}
+                Notice::Failed { title, error } => {
+                    self.show_message(format!("Cannot play {title}: {error}"));
+                }
+                Notice::NothingPlayable => {
+                    self.show_message("Nothing in the playlist can be played".into());
+                }
+                Notice::Output(error) => self.show_message(format!("Audio output: {error}")),
+                Notice::NowPlaying(_) | Notice::Stopped | Notice::StreamTitle(_) => {}
             }
+        }
+        let commands = self.media.as_ref().map(MediaKeys::poll).unwrap_or_default();
+        for command in commands {
+            self.media_command(command);
         }
         let rows = self.rows();
         let session = &self.session;
@@ -196,7 +337,7 @@ impl Controller for Gui {
         };
         // Show the audible track, or the selected one when stopped.
         let entry_id = status.track.or_else(|| session.playlist.current_id());
-        let title = match entry_id.and_then(|id| session.playlist.get(id).map(|e| (id, e))) {
+        let mut title = match entry_id.and_then(|id| session.playlist.get(id).map(|e| (id, e))) {
             Some((id, entry)) => {
                 let number = session.playlist.index_of(id).map_or(0, |i| i + 1);
                 let duration = entry
@@ -211,7 +352,41 @@ impl Controller for Gui {
             }
             None => format!("ampli {}", ampli_core::VERSION),
         };
+        let track_title = title.clone();
+        if transport == Transport::Stopped
+            && session.is_starting()
+            && entry_id.is_some_and(|id| session.is_stream(id))
+        {
+            title = format!("Connecting... {title}");
+        }
+        if let Some((message, since)) = &self.message
+            && since.elapsed() < MESSAGE_TIME
+        {
+            title = message.clone();
+        }
         let info = status.info.as_deref();
+
+        // Visualizer.
+        let now = Instant::now();
+        let dt = now - self.last_frame;
+        self.last_frame = now;
+        self.played.clear();
+        session.player.take_played_samples(&mut self.played);
+        let vis = if transport == Transport::Stopped {
+            self.analyzer.clear();
+            VisFrame::default()
+        } else {
+            self.analyzer.push(&self.played);
+            self.analyzer.update(dt, &self.prefs.vis)
+        };
+        if let Some(media) = &mut self.media {
+            let state = match transport {
+                Transport::Stopped => MediaState::Stopped,
+                Transport::Playing => MediaState::Playing,
+                Transport::Paused => MediaState::Paused,
+            };
+            media.update(&track_title, info.and_then(|i| i.duration), state);
+        }
         View {
             transport,
             position: status.position,
@@ -230,6 +405,9 @@ impl Controller for Gui {
                 rows,
                 current: entry_id,
             },
+            prefs: self.prefs,
+            vis,
+            media_keys_handled: self.media.is_some(),
         }
     }
 
@@ -301,9 +479,7 @@ impl Controller for Gui {
                     self.session.enqueue(&[dir]);
                 }
             }
-            Action::AddUrl => {
-                self.notify("Internet streams arrive in a later version.".into());
-            }
+            Action::UrlEntered { url, play } => self.session.add_url(&url, play),
             Action::Sort(key) => s.reorder(match key {
                 SortKey::Title => Reorder::Title,
                 SortKey::FileName => Reorder::FileName,
@@ -323,9 +499,20 @@ impl Controller for Gui {
                 }
             }
 
+            Action::SetPreferences(prefs) => {
+                self.prefs = prefs;
+                self.apply_prefs();
+            }
+            Action::About => self.about(),
+            Action::OpenSkinsFolder => self.open_skins_folder(),
+
             // Window actions are handled by the UI.
             Action::LoadSkin
-            | Action::BuiltinSkin
+            | Action::SelectSkin(_)
+            | Action::AddUrl
+            | Action::OpenUrlPrompt { .. }
+            | Action::ShowPreferences
+            | Action::CloseDialog
             | Action::Close
             | Action::Minimize
             | Action::ToggleShade
@@ -378,8 +565,40 @@ impl Controller for Gui {
                 MenuItem::new("Remove missing files", Action::RemoveMissing),
                 MenuItem::new("Remove duplicates", Action::RemoveDuplicates),
             ],
-            MenuKind::Options => Vec::new(),
+            MenuKind::Options
+            | MenuKind::Context
+            | MenuKind::Visualizer
+            | MenuKind::PlaylistItems
+            | MenuKind::Skins => Vec::new(),
         }
+    }
+
+    fn skins(&mut self) -> Vec<PathBuf> {
+        let Some(dir) = &self.skins_dir else {
+            return Vec::new();
+        };
+        let mut skins: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wsz") || e.eq_ignore_ascii_case("zip"))
+            })
+            .collect();
+        skins.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+        skins
+    }
+
+    fn main_window_created(&mut self, window: &dyn ampli_ui::raw_window_handle::HasWindowHandle) {
+        self.window = crate::media::native_handle(window);
+        self.apply_prefs();
+    }
+
+    fn notify(&mut self, message: String) {
+        self.show_message(message);
     }
 
     fn choose_skin(&mut self) -> Option<PathBuf> {

@@ -761,6 +761,7 @@ impl Pane for PlaylistWindow {
                 self.selected = rows.iter().map(|r| r.id).collect();
                 return Some(None);
             }
+            Key::Left | Key::Right | Key::Backspace | Key::Escape => return None,
         };
         let id = rows[target].id;
         if shift {
@@ -778,6 +779,24 @@ impl Pane for PlaylistWindow {
         self.cursor = Some(id);
         self.reveal(target, len);
         Some(None)
+    }
+
+    fn context_menu(&mut self, p: Pointer, view: &View) -> Option<Action> {
+        self.menu = None;
+        let rows = &view.playlist.rows;
+        let on_list = !self.shade && self.control_at(p.x, p.y) == Some(Control::List);
+        let Some(row) = self.row_at(p.y, rows.len()).filter(|_| on_list) else {
+            return Some(Action::OpenMenu(MenuKind::Context));
+        };
+        // Like a file manager: right-clicking outside the selection selects that row.
+        let id = rows[row].id;
+        if !self.selected.contains(&id) {
+            self.selected.clear();
+            self.selected.insert(id);
+            self.anchor = Some(id);
+        }
+        self.cursor = Some(id);
+        Some(Action::OpenMenu(MenuKind::PlaylistItems))
     }
 
     fn render(&self, skin: &Skin, view: &View, canvas: &mut Bitmap) {

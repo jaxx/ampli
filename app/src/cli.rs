@@ -79,6 +79,7 @@ fn print_notice(session: &Session, notice: Notice) {
         Notice::Failed { title, error } => eprintln!("cannot play {title}: {error}"),
         Notice::NothingPlayable => eprintln!("nothing in the playlist can be played"),
         Notice::Output(error) => eprintln!("audio output: {error}"),
+        Notice::StreamTitle(title) => println!("Now: {title}"),
     }
 }
 

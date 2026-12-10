@@ -7,9 +7,10 @@ use std::time::Duration;
 use ampli_core::{Location, Playlist, Track};
 use ampli_skin::{Bitmap, Rect, Skin};
 use ampli_ui::{
-    Action, EqWindow, MainWindow, Menu, MenuItem, Pane, PlaylistWindow, Pointer, Transport, View,
-    playlist_window,
+    Action, EqWindow, MainWindow, Menu, MenuItem, Pane, PlaylistWindow, Pointer, PrefsWindow,
+    PromptWindow, Transport, View, playlist_window,
 };
+use ampli_vis::{Analyzer, VisMode, VisSettings};
 
 fn save(name: &str, bmp: &Bitmap, scale: i32) -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-snapshots");
@@ -148,4 +149,58 @@ fn render_snapshots() {
     let mut canvas = Bitmap::new(w, h, 0);
     menu.render(&skin, &mut canvas);
     println!("{}", save("menu", &canvas, 3).display());
+
+    // The visualizer: thick and thin analyzer bars and the oscilloscope, fed with a few tones.
+    let rate = 44_100;
+    let signal: Vec<f32> = (0..4096)
+        .map(|i| {
+            let t = i as f32 / rate as f32;
+            [(80.0, 0.5), (440.0, 0.25), (2500.0, 0.12), (9000.0, 0.06)]
+                .iter()
+                .map(|(f, a)| a * (2.0 * std::f32::consts::PI * f * t).sin())
+                .sum::<f32>()
+        })
+        .collect();
+    let main = MainWindow::new();
+    let mut strips = Vec::new();
+    for (thick, mode) in [
+        (true, VisMode::Spectrum),
+        (false, VisMode::Spectrum),
+        (true, VisMode::Oscilloscope),
+    ] {
+        let settings = VisSettings {
+            mode,
+            thick_bars: thick,
+            ..VisSettings::default()
+        };
+        let mut analyzer = Analyzer::new(rate);
+        analyzer.push(&signal);
+        let mut v = view.clone();
+        v.prefs.vis = settings;
+        v.vis = analyzer.update(Duration::from_millis(33), &settings);
+        strips.push(render(&main, &skin, &v));
+    }
+    // Just the display area of each, side by side.
+    let mut vis = Bitmap::new(80 * 3, 20, 0x202020);
+    for (i, strip) in strips.iter().enumerate() {
+        vis.blit(strip, Rect::new(22, 41, 80, 20), i as i32 * 80, 0);
+    }
+    println!("{}", save("visualizer", &vis, 4).display());
+    println!("{}", save("main-vis", &strips[0], 2).display());
+
+    // Dialogs.
+    let mut prompt = PromptWindow::new();
+    prompt.open(true, "https://radio.example.com/stream/live.mp3");
+    prompt.set_focused(true);
+    println!(
+        "{}",
+        save("prompt", &render(&prompt, &skin, &view), 2).display()
+    );
+    let mut prefs = PrefsWindow::new();
+    prefs.set_focused(true);
+    prefs.pointer_move(Pointer::at(100, 18 + 13 + 5), &view);
+    println!(
+        "{}",
+        save("preferences", &render(&prefs, &skin, &view), 2).display()
+    );
 }
