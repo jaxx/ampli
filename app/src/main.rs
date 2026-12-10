@@ -1,10 +1,12 @@
 //! ampli: a classic-skin-compatible music player.
 
 // Release builds on Windows are GUI-subsystem apps, so launching them does not
-// open a console window. Debug builds keep the console for logs.
+// open a console window. Debug builds keep the console for logs. See
+// `console.rs` for how release builds still print and run `--cli`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cli;
+mod console;
 mod gui;
 mod media;
 mod session;
@@ -36,6 +38,7 @@ fn usage() -> String {
 }
 
 fn main() -> Result<()> {
+    console::attach_to_parent();
     let mut args = std::env::args().skip(1);
     let mut cli_mode = false;
     let mut skin_path: Option<PathBuf> = None;
@@ -64,6 +67,7 @@ fn main() -> Result<()> {
     let session = Session::new(player, playlist);
 
     if cli_mode {
+        console::open_for_cli();
         cli::run(session);
         return Ok(());
     }
@@ -134,6 +138,7 @@ fn run_gui(mut session: Session, skin_path: Option<PathBuf>, has_inputs: bool) -
         settings.prefs,
         dir.as_deref(),
     );
+    console::detach();
     let result = ampli_ui::run(&mut gui, skin, &mut settings.layout);
 
     if let Some(dir) = &dir {
