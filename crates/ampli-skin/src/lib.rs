@@ -1,4 +1,16 @@
-//! Parser for classic `.wsz` skins: BMP sprite sheets, `viscolor.txt`, `pledit.txt`,
-//! `region.txt` and cursors. Produces a typed `Skin`; does no rendering.
+//! Classic `.wsz` skins for ampli: loading, the sprite table and the built-in default skin.
 //!
-//! Implemented in roadmap phase 2.
+//! A skin is a set of bitmaps ("sheets") plus a few text files. Anything a skin lacks or that
+//! fails to decode falls back to ampli's built-in skin, so a [`Skin`] is always complete.
+
+mod bitmap;
+mod config;
+mod default_skin;
+mod font;
+mod skin;
+pub mod sprites;
+
+pub use bitmap::{Bitmap, Rect, mix, rgb};
+pub use config::{PlaylistStyle, Polygon, Regions, VisColors};
+pub use skin::{Skin, SkinError};
+pub use sprites::{Sheet, Sprite};

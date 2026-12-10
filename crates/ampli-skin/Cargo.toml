@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
+thiserror = "2.0.21"
+zip = "7.3.0"
 
 
 [lints]

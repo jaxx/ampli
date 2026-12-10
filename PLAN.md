@@ -134,13 +134,18 @@ Key design rules:
 - [ ] Surround → stereo downmix (currently extra channels are dropped)
 
 ### Phase 2: Skin engine + main window (3–4 weeks)
-- [ ] `.wsz` parser: BMP sheets, `viscolor.txt`, `pledit.txt`, `region.txt` (non-rectangular windows), cursors
-- [ ] Your own default skin (original art)
-- [ ] Borderless winit window, sprite renderer, 2× scaling ("double size")
-- [ ] Main window: transport buttons, seek/volume/balance sliders, bitmap-font scrolling title, time digits
-      (`numbers.bmp` / `nums_ex.bmp`), mono/stereo, kbps/kHz, shuffle/repeat, EQ/PL toggles
-- [ ] Window dragging; windowshade mode
-- **Milestone: plays music with a classic skin loaded**
+- [x] `.wsz` parser: BMP sheets (archive or folder, nested/mixed-case names), `viscolor.txt`, `pledit.txt`,
+      `region.txt` (parsed); missing or broken sheets fall back to the built-in skin
+- [ ] Apply `region.txt` (non-rectangular windows) and skin cursors (`.cur`)
+- [x] Your own default skin (original art, drawn in code, original 4×5 pixel font)
+- [x] Borderless winit window, softbuffer sprite renderer, 2× scaling ("double size", Ctrl+D or the clutter-bar D)
+- [x] Main window: transport buttons, seek/volume/balance sliders, bitmap-font scrolling title, time digits
+      (`numbers.bmp` / `nums_ex.bmp`, click for remaining time), mono/stereo, kbps/kHz, shuffle/repeat, EQ/PL toggles
+- [x] Window dragging; windowshade mode (Ctrl+W or the title-bar button)
+- [x] Drag and drop: audio files/folders/playlists replace the playlist; `.wsz` files switch skin
+- [ ] File dialog for the eject button; options menu; visualizer (phase 4)
+- **Milestone: plays music with a classic skin loaded** (`ampli --skin file.wsz music/`). Verified with the
+  built-in skin and generated test archives; still to verify against real-world `.wsz` skins
 
 ### Phase 3: EQ + Playlist windows (3 weeks)
 - [ ] Equalizer window: sliders, the EQ curve graph, presets (your own preset format; optionally import `.eqf`)

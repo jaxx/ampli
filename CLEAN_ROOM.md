@@ -32,3 +32,6 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-10 | Project started | n/a |
 | 2026-12-10 | Peaking-EQ biquad coefficients (`ampli-audio/src/eq.rs`) | R. Bristow-Johnson, "Audio EQ Cookbook" (public formulas) |
 | 2026-12-10 | Classic EQ band centers (60 Hz–16 kHz) and z/x/c/v/b key layout | Observed behavior of the original player |
+| 2026-12-10 | Sprite coordinates of the classic skin sheets (`ampli-skin/src/sprites.rs`) | Webamp `packages/webamp/js/skinSprites.ts` (MIT) |
+| 2026-12-10 | Main-window element positions (`ampli-ui/src/main_window.rs`) | Webamp `packages/webamp/css/main-window.css` (MIT) |
+| 2026-12-10 | Default skin artwork and 4×5 pixel font | Original, drawn in code (`ampli-skin/src/default_skin.rs`, `font.rs`) |

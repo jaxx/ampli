@@ -10,6 +10,12 @@ rust-version.workspace = true
 ampli-core.workspace = true
 ampli-skin.workspace = true
 ampli-vis.workspace = true
+softbuffer = "0.4.8"
+thiserror = "2.0.21"
+winit = "0.30.13"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+image = { version = "0.25.9", default-features = false, features = ["png"] }
