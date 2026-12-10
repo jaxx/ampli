@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=Music Player
+Comment=Play music and internet radio with classic skins
+Exec={{exec}} %F
+Icon={{icon}}
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;radio;playlist;skin;
+MimeType=audio/mpeg;audio/flac;audio/x-flac;audio/ogg;audio/vorbis;audio/x-vorbis+ogg;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/x-m4a;audio/x-mpegurl;audio/x-scpls;

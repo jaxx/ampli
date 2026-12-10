@@ -51,6 +51,9 @@ installer-icon = "../assets/icons/icon.ico"
 [package.metadata.packager.deb]
 depends = ["libasound2"]
 section = "sound"
+# Also used by the AppImage. The generated entry lists "Music" as a category, which is not a
+# registered freedesktop category, and the AppImage tool rejects invalid desktop files.
+desktop-template = "ampli.desktop"
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
