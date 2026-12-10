@@ -39,8 +39,7 @@ impl Fft {
     /// Transforms `re`/`im` (both of length `n`) in place.
     pub fn transform(&self, re: &mut [f32], im: &mut [f32]) {
         assert!(re.len() == self.n && im.len() == self.n);
-        for i in 0..self.n {
-            let j = self.reversed[i];
+        for (i, &j) in self.reversed.iter().enumerate() {
             if j > i {
                 re.swap(i, j);
                 im.swap(i, j);
