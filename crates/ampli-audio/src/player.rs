@@ -1,0 +1,713 @@
+//! The player: a control handle, a decode/DSP engine thread, and the output stream.
+//!
+//! ```text
+//!  Player (UI thread) --commands--> Engine thread --ring buffer--> audio callback
+//!        ^                              |                              |
+//!        +------- Timeline (mutex) <----+       consumed_frames <------+
+//! ```
+//!
+//! The engine decodes ahead of the device by up to the ring buffer's length. To report what
+//! is *audible*, the engine records a [`Timeline`] of segments ("track X starts at output frame
+//! N"). The status is then derived from how many frames the callback has consumed. This is
+//! also how gapless transitions are reported at the right moment.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use ampli_core::{EntryId, EqSettings};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use rtrb::Producer;
+
+use crate::AudioError;
+use crate::decoder::{ChunkSpec, Decoder, TrackInfo};
+use crate::eq::Equalizer;
+use crate::output::{self, Output, Shared};
+use crate::resample::StreamResampler;
+
+/// How long the engine sleeps waiting for commands when it has nothing to do.
+const IDLE_WAIT: Duration = Duration::from_millis(5);
+/// How long a flush waits for the audio callback before giving up.
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// A track to play, identified by its playlist entry.
+pub type QueuedTrack = (EntryId, PathBuf);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+/// What is audible right now.
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub state: PlayState,
+    pub track: Option<EntryId>,
+    pub position: Duration,
+    pub info: Option<Arc<TrackInfo>>,
+}
+
+/// Things the UI should react to, delivered through [`Player::events`].
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// A track could not be opened or decoded. Playback continues with the queued next track
+    /// if there was one, otherwise it stops.
+    TrackFailed { id: EntryId, error: String },
+    /// The audio device reported an error (e.g. it was unplugged).
+    OutputError(String),
+}
+
+#[derive(Debug)]
+enum Command {
+    Play {
+        track: QueuedTrack,
+        next: Option<QueuedTrack>,
+    },
+    SetNext(Option<QueuedTrack>),
+    Seek(Duration),
+    Stop,
+    SetEq(EqSettings),
+    Shutdown,
+}
+
+/// Plays one track at a time on the default output device, with gapless transitions to a
+/// queued next track.
+pub struct Player {
+    commands: Sender<Command>,
+    events: Receiver<Event>,
+    shared: Arc<Shared>,
+    timeline: Arc<Mutex<Timeline>>,
+    sample_rate: u32,
+    channels: usize,
+    engine: Option<JoinHandle<()>>,
+    eq: Mutex<EqSettings>,
+    // Declared last so the engine thread is joined before the stream stops.
+    _output: Output,
+}
+
+impl std::fmt::Debug for Player {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Player")
+            .field("sample_rate", &self.sample_rate)
+            .field("channels", &self.channels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Player {
+    /// Opens the default output device and starts the engine thread.
+    pub fn new() -> Result<Self, AudioError> {
+        let shared = Arc::new(Shared::new());
+        let timeline = Arc::new(Mutex::new(Timeline::default()));
+        let (command_tx, command_rx) = crossbeam_channel::unbounded();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+
+        let output_events = event_tx.clone();
+        let (output, producer) = output::open(Arc::clone(&shared), move |error| {
+            let _ = output_events.send(Event::OutputError(error));
+        })?;
+
+        let engine = Engine {
+            commands: command_rx,
+            events: event_tx,
+            producer,
+            shared: Arc::clone(&shared),
+            timeline: Arc::clone(&timeline),
+            rate: output.sample_rate,
+            channels: output.channels,
+            active: None,
+            next: None,
+            eq: Equalizer::new(output.sample_rate, output.channels),
+            queued_frames: 0,
+            pending: Vec::new(),
+            pending_pos: 0,
+            native: Vec::new(),
+            mapped: Vec::new(),
+            resampled: Vec::new(),
+        };
+        let engine = thread::Builder::new()
+            .name("ampli-engine".into())
+            .spawn(move || engine.run())?;
+
+        Ok(Player {
+            commands: command_tx,
+            events: event_rx,
+            shared,
+            timeline,
+            sample_rate: output.sample_rate,
+            channels: output.channels,
+            engine: Some(engine),
+            eq: Mutex::new(EqSettings::default()),
+            _output: output,
+        })
+    }
+
+    /// Output device format: (sample rate, channels).
+    pub fn output_format(&self) -> (u32, usize) {
+        (self.sample_rate, self.channels)
+    }
+
+    /// Stops whatever is playing and starts `track`. `next` is played gaplessly after it.
+    pub fn play(&self, track: QueuedTrack, next: Option<QueuedTrack>) {
+        self.shared.paused.store(false, Ordering::Release);
+        self.send(Command::Play { track, next });
+    }
+
+    /// Sets the track to play gaplessly after the current one (`None` = stop after it).
+    pub fn set_next(&self, next: Option<QueuedTrack>) {
+        self.send(Command::SetNext(next));
+    }
+
+    pub fn pause(&self) {
+        self.shared.paused.store(true, Ordering::Release);
+    }
+
+    pub fn resume(&self) {
+        self.shared.paused.store(false, Ordering::Release);
+    }
+
+    pub fn stop(&self) {
+        self.shared.paused.store(false, Ordering::Release);
+        self.send(Command::Stop);
+    }
+
+    /// Seeks within the audible track. Seeking past its end moves on to the next track.
+    pub fn seek(&self, to: Duration) {
+        self.send(Command::Seek(to));
+    }
+
+    /// Volume from 0.0 to 1.0. The gain follows a squared curve, which sounds closer to even
+    /// steps than a linear one.
+    pub fn set_volume(&self, volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.shared.set_volume(volume * volume);
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.shared.volume().sqrt()
+    }
+
+    /// Balance from -1.0 (left only) to 1.0 (right only).
+    pub fn set_balance(&self, balance: f32) {
+        self.shared.set_balance(balance.clamp(-1.0, 1.0));
+    }
+
+    pub fn balance(&self) -> f32 {
+        self.shared.balance()
+    }
+
+    pub fn set_eq(&self, settings: EqSettings) {
+        let settings = settings.clamped();
+        *lock(&self.eq) = settings;
+        self.send(Command::SetEq(settings));
+    }
+
+    pub fn eq(&self) -> EqSettings {
+        *lock(&self.eq)
+    }
+
+    /// What is audible right now.
+    pub fn status(&self) -> Status {
+        let consumed = self.shared.consumed_frames.load(Ordering::Acquire);
+        let mut timeline = lock(&self.timeline);
+        let Some((start, track)) = timeline
+            .current(consumed)
+            .and_then(|seg| seg.track.as_ref().map(|t| (seg.start, t)))
+        else {
+            return Status {
+                state: PlayState::Stopped,
+                track: None,
+                position: Duration::ZERO,
+                info: None,
+            };
+        };
+        let elapsed =
+            Duration::from_secs_f64((consumed - start) as f64 / f64::from(self.sample_rate));
+        let mut position = track.offset + elapsed;
+        if let Some(duration) = track.info.duration {
+            position = position.min(duration);
+        }
+        let state = if self.shared.paused.load(Ordering::Acquire) {
+            PlayState::Paused
+        } else {
+            PlayState::Playing
+        };
+        Status {
+            state,
+            track: Some(track.id),
+            position,
+            info: Some(Arc::clone(&track.info)),
+        }
+    }
+
+    /// Events since the last call. Never blocks.
+    pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
+        self.events.try_iter()
+    }
+
+    fn send(&self, command: Command) {
+        // The engine only exits when we tell it to, so a send can't fail while `self` lives.
+        let _ = self.commands.send(command);
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.send(Command::Shutdown);
+        if let Some(engine) = self.engine.take() {
+            let _ = engine.join();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Where tracks start in the output stream, in frames consumed by the device.
+#[derive(Debug, Default)]
+struct Timeline {
+    segments: VecDeque<Segment>,
+}
+
+#[derive(Debug, Clone)]
+struct Segment {
+    /// Output frame (in `consumed_frames` terms) at which this segment becomes audible.
+    start: u64,
+    /// `None` marks the end of playback.
+    track: Option<SegmentTrack>,
+}
+
+#[derive(Debug, Clone)]
+struct SegmentTrack {
+    id: EntryId,
+    path: PathBuf,
+    /// Track position at `start`, non-zero after a seek.
+    offset: Duration,
+    info: Arc<TrackInfo>,
+}
+
+impl Timeline {
+    fn push(&mut self, segment: Segment) {
+        self.segments.push_back(segment);
+    }
+
+    fn clear(&mut self) {
+        self.segments.clear();
+    }
+
+    /// The segment audible at `consumed`, dropping segments that are over.
+    fn current(&mut self, consumed: u64) -> Option<&Segment> {
+        while self.segments.len() >= 2 && self.segments[1].start <= consumed {
+            self.segments.pop_front();
+        }
+        self.segments.front().filter(|s| s.start <= consumed)
+    }
+}
+
+/// The track being decoded. With a gapless transition pending, this can be ahead of the
+/// audible track.
+struct Active {
+    id: EntryId,
+    path: PathBuf,
+    decoder: Decoder,
+    resampler: Option<StreamResampler>,
+    info: Arc<TrackInfo>,
+}
+
+struct Engine {
+    commands: Receiver<Command>,
+    events: Sender<Event>,
+    producer: Producer<f32>,
+    shared: Arc<Shared>,
+    timeline: Arc<Mutex<Timeline>>,
+    rate: u32,
+    channels: usize,
+    active: Option<Active>,
+    next: Option<QueuedTrack>,
+    eq: Equalizer,
+    /// Frames handed to the output so far (in the ring buffer or `pending`), in the same
+    /// numbering as `Shared::consumed_frames`.
+    queued_frames: u64,
+    /// Processed samples waiting for room in the ring buffer.
+    pending: Vec<f32>,
+    pending_pos: usize,
+    // Reused scratch buffers.
+    native: Vec<f32>,
+    mapped: Vec<f32>,
+    resampled: Vec<f32>,
+}
+
+impl Engine {
+    fn run(mut self) {
+        loop {
+            loop {
+                match self.commands.try_recv() {
+                    Ok(command) => {
+                        if !self.handle(command) {
+                            return;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            if self.write_pending() && self.active.is_some() {
+                self.decode_step();
+                continue;
+            }
+            match self.commands.recv_timeout(IDLE_WAIT) {
+                Ok(command) => {
+                    if !self.handle(command) {
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    /// Returns `false` on shutdown.
+    fn handle(&mut self, command: Command) -> bool {
+        match command {
+            Command::Play { track, next } => {
+                self.flush();
+                self.active = None;
+                self.next = next;
+                self.start_track(track);
+            }
+            Command::SetNext(next) => {
+                self.next = next;
+                // If decoding already ran out (e.g. the queued track failed to open) but the
+                // end isn't audible yet, continue straight into the new track.
+                if self.active.is_none()
+                    && self.retract_pending_end()
+                    && let Some(next) = self.next.take()
+                {
+                    self.start_track(next);
+                }
+            }
+            Command::Seek(to) => self.seek(to),
+            Command::Stop => {
+                self.flush();
+                self.active = None;
+                self.next = None;
+            }
+            Command::SetEq(settings) => self.eq.set_settings(settings),
+            Command::Shutdown => return false,
+        }
+        true
+    }
+
+    /// Discards all buffered audio and resynchronizes with the device.
+    fn flush(&mut self) {
+        self.pending.clear();
+        self.pending_pos = 0;
+        self.shared.flush_requested.store(true, Ordering::Release);
+        let deadline = Instant::now() + FLUSH_TIMEOUT;
+        while self.shared.flush_requested.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        // If the device stalled, don't let a late flush eat the next track's audio.
+        self.shared.flush_requested.store(false, Ordering::Release);
+        self.queued_frames = self.shared.consumed_frames.load(Ordering::Acquire);
+        lock(&self.timeline).clear();
+        self.eq.reset();
+        if let Some(active) = &mut self.active {
+            active.resampler = None;
+        }
+    }
+
+    fn fail(&self, id: EntryId, error: impl ToString) {
+        let _ = self.events.send(Event::TrackFailed {
+            id,
+            error: error.to_string(),
+        });
+    }
+
+    fn push_segment(&self, track: Option<SegmentTrack>) {
+        lock(&self.timeline).push(Segment {
+            start: self.queued_frames,
+            track,
+        });
+    }
+
+    /// Removes a trailing end-of-playback marker that is not audible yet. Returns `true` if
+    /// one was removed.
+    fn retract_pending_end(&mut self) -> bool {
+        let consumed = self.shared.consumed_frames.load(Ordering::Acquire);
+        let mut timeline = lock(&self.timeline);
+        let pending_end = timeline
+            .segments
+            .back()
+            .is_some_and(|last| last.track.is_none() && last.start > consumed);
+        if pending_end {
+            timeline.segments.pop_back();
+        }
+        pending_end
+    }
+
+    /// Opens `track` to play after everything queued so far. On failure, playback ends there.
+    fn start_track(&mut self, (id, path): QueuedTrack) {
+        match Decoder::open(&path) {
+            Ok(decoder) => {
+                let info = Arc::new(decoder.info().clone());
+                self.push_segment(Some(SegmentTrack {
+                    id,
+                    path: path.clone(),
+                    offset: Duration::ZERO,
+                    info: Arc::clone(&info),
+                }));
+                self.active = Some(Active {
+                    id,
+                    path,
+                    decoder,
+                    resampler: None,
+                    info,
+                });
+            }
+            Err(error) => {
+                self.fail(id, error);
+                self.push_segment(None);
+            }
+        }
+    }
+
+    fn seek(&mut self, to: Duration) {
+        let consumed = self.shared.consumed_frames.load(Ordering::Acquire);
+        let audible = lock(&self.timeline)
+            .current(consumed)
+            .and_then(|s| s.track.clone());
+        let Some(audible) = audible else {
+            return;
+        };
+        if self.active.as_ref().map(|a| a.id) != Some(audible.id) {
+            // The decoder already moved on to the queued track: put that back in the queue
+            // and reopen the audible one.
+            if let Some(active) = self.active.take() {
+                self.next = Some((active.id, active.path));
+            }
+            match Decoder::open(&audible.path) {
+                Ok(decoder) => {
+                    self.active = Some(Active {
+                        id: audible.id,
+                        path: audible.path.clone(),
+                        decoder,
+                        resampler: None,
+                        info: Arc::clone(&audible.info),
+                    });
+                }
+                Err(error) => {
+                    self.fail(audible.id, error);
+                    return;
+                }
+            }
+        }
+        self.flush();
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        match active.decoder.seek(to) {
+            Ok(offset) => {
+                let track = SegmentTrack {
+                    id: active.id,
+                    path: active.path.clone(),
+                    offset,
+                    info: Arc::clone(&active.info),
+                };
+                self.push_segment(Some(track));
+            }
+            // Typically a seek past the end: move on as if the track had ended.
+            Err(_) => self.finish_track(),
+        }
+    }
+
+    /// Moves pending samples into the ring buffer. Returns `true` when nothing is pending.
+    fn write_pending(&mut self) -> bool {
+        let remaining = self.pending.len() - self.pending_pos;
+        let n = remaining.min(self.producer.slots() / self.channels * self.channels);
+        if n > 0
+            && let Ok(mut chunk) = self.producer.write_chunk(n)
+        {
+            let (a, b) = chunk.as_mut_slices();
+            let source = &self.pending[self.pending_pos..self.pending_pos + n];
+            a.copy_from_slice(&source[..a.len()]);
+            b.copy_from_slice(&source[a.len()..]);
+            chunk.commit_all();
+            self.pending_pos += n;
+        }
+        if self.pending_pos == self.pending.len() {
+            self.pending.clear();
+            self.pending_pos = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn decode_step(&mut self) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let id = active.id;
+        match active.decoder.next_chunk(&mut self.native) {
+            Ok(Some(spec)) => self.process_chunk(spec),
+            Ok(None) => self.finish_track(),
+            Err(error) => {
+                self.fail(id, error);
+                self.finish_track();
+            }
+        }
+    }
+
+    /// Channel-maps, resamples and equalizes the chunk in `self.native`, then queues it.
+    fn process_chunk(&mut self, spec: ChunkSpec) {
+        if spec.channels == 0 {
+            return;
+        }
+        map_channels(&self.native, spec.channels, &mut self.mapped, self.channels);
+        let mut out = std::mem::take(&mut self.resampled);
+        out.clear();
+        if spec.sample_rate == self.rate {
+            out.extend_from_slice(&self.mapped);
+        } else if let Some(active) = &mut self.active {
+            if active.resampler.as_ref().map(StreamResampler::from_rate) != Some(spec.sample_rate) {
+                match StreamResampler::new(spec.sample_rate, self.rate, self.channels) {
+                    Ok(resampler) => active.resampler = Some(resampler),
+                    Err(error) => {
+                        let id = active.id;
+                        self.resampled = out;
+                        self.fail(id, error);
+                        self.active = None;
+                        self.push_segment(None);
+                        return;
+                    }
+                }
+            }
+            if let Some(resampler) = &mut active.resampler
+                && let Err(error) = resampler.process(&self.mapped, &mut out)
+            {
+                let id = active.id;
+                self.fail(id, error);
+            }
+        }
+        self.enqueue(&mut out);
+        self.resampled = out;
+    }
+
+    fn enqueue(&mut self, samples: &mut [f32]) {
+        self.eq.process(samples);
+        self.queued_frames += (samples.len() / self.channels) as u64;
+        self.pending.extend_from_slice(samples);
+    }
+
+    /// The active track has no more audio: drain its resampler and continue with the next
+    /// track, or mark the end of playback.
+    fn finish_track(&mut self) {
+        if let Some(mut resampler) = self.active.take().and_then(|a| a.resampler) {
+            let mut tail = std::mem::take(&mut self.resampled);
+            tail.clear();
+            if resampler.finish(&mut tail).is_ok() {
+                self.enqueue(&mut tail);
+            }
+            self.resampled = tail;
+        }
+        match self.next.take() {
+            Some(next) => self.start_track(next),
+            None => self.push_segment(None),
+        }
+    }
+}
+
+/// Converts interleaved audio from `in_ch` to `out_ch` channels.
+///
+/// Mono is copied to the front left and right; extra input channels are dropped. A proper
+/// surround downmix is future work.
+fn map_channels(input: &[f32], in_ch: usize, out: &mut Vec<f32>, out_ch: usize) {
+    out.clear();
+    if in_ch == out_ch {
+        out.extend_from_slice(input);
+        return;
+    }
+    out.reserve(input.len() / in_ch * out_ch);
+    for frame in input.chunks_exact(in_ch) {
+        if out_ch == 1 {
+            let n = in_ch.min(2);
+            out.push(frame[..n].iter().sum::<f32>() / n as f32);
+        } else if in_ch == 1 {
+            out.extend((0..out_ch).map(|c| if c < 2 { frame[0] } else { 0.0 }));
+        } else {
+            out.extend((0..out_ch).map(|c| frame.get(c).copied().unwrap_or(0.0)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_mapping() {
+        let mut out = Vec::new();
+        map_channels(&[0.1, 0.2], 1, &mut out, 2);
+        assert_eq!(out, [0.1, 0.1, 0.2, 0.2]);
+        map_channels(&[0.2, 0.4], 2, &mut out, 1);
+        assert!((out[0] - 0.3).abs() < 1e-6);
+        map_channels(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 6, &mut out, 2);
+        assert_eq!(out, [1.0, 2.0]);
+        map_channels(&[1.0, 2.0], 2, &mut out, 4);
+        assert_eq!(out, [1.0, 2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn timeline_tracks_gapless_transitions() {
+        let info = Arc::new(TrackInfo::default());
+        let track = |n| SegmentTrack {
+            id: test_id(n),
+            path: PathBuf::new(),
+            offset: Duration::ZERO,
+            info: Arc::clone(&info),
+        };
+        let mut timeline = Timeline::default();
+        timeline.push(Segment {
+            start: 100,
+            track: Some(track(0)),
+        });
+        timeline.push(Segment {
+            start: 500,
+            track: Some(track(1)),
+        });
+        timeline.push(Segment {
+            start: 900,
+            track: None,
+        });
+
+        assert!(
+            timeline.current(50).is_none(),
+            "nothing audible before the first segment"
+        );
+        let id_at =
+            |t: &mut Timeline, at| t.current(at).and_then(|s| s.track.as_ref().map(|t| t.id));
+        assert_eq!(id_at(&mut timeline, 499), Some(test_id(0)));
+        assert_eq!(id_at(&mut timeline, 500), Some(test_id(1)));
+        assert_eq!(id_at(&mut timeline, 1000), None, "end marker means stopped");
+    }
+
+    /// Entry ids are opaque; get real ones from a playlist.
+    fn test_id(n: usize) -> EntryId {
+        use ampli_core::{Location, Playlist, Track};
+        let mut playlist = Playlist::new();
+        (0..=n)
+            .map(|_| playlist.push(Track::new(Location::File(PathBuf::new()))))
+            .last()
+            .unwrap()
+    }
+}

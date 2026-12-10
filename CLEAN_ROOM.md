@@ -30,3 +30,5 @@ Record any non-obvious reference you use in the log below.
 | Date | What | Source |
 |---|---|---|
 | 2026-12-10 | Project started | n/a |
+| 2026-12-10 | Peaking-EQ biquad coefficients (`ampli-audio/src/eq.rs`) | R. Bristow-Johnson, "Audio EQ Cookbook" (public formulas) |
+| 2026-12-10 | Classic EQ band centers (60 Hz–16 kHz) and z/x/c/v/b key layout | Observed behavior of the original player |

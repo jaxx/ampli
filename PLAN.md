@@ -123,12 +123,15 @@ Key design rules:
 - [ ] Collect a test corpus: sample audio in each codec, plus ~20 freely licensed `.wsz` skins (`corpus/` is set up; files still to collect)
 
 ### Phase 1: Headless player (2–3 weeks)
-- [ ] `audio`: decode with symphonia → resample → cpal output; play/pause/stop/seek
-- [ ] Gapless playback; volume and balance
-- [ ] 10-band EQ + preamp (60, 170, 310, 600, 1k, 3k, 6k, 12k, 14k, 16k Hz)
-- [ ] `core`: playlist model, shuffle/repeat, M3U/PLS load/save
-- [ ] Tag reading with lofty
-- [ ] CLI/TUI frontend (`ratatui`) to exercise everything. **Milestone: a usable terminal music player**
+- [x] `audio`: decode with symphonia → resample (rubato) → cpal output; play/pause/stop/seek
+- [x] Gapless playback; volume and balance
+- [x] 10-band EQ + preamp (60, 170, 310, 600, 1k, 3k, 6k, 12k, 14k, 16k Hz)
+- [x] `core`: playlist model, shuffle/repeat, M3U/PLS load/save
+- [x] Tag reading (title/artist/album via symphonia; switch to lofty when tag *writing* is needed)
+- [x] Line-based CLI frontend (z/x/c/v/b keys, seek, EQ, shuffle/repeat). **Milestone reached: a usable terminal music player**
+- [ ] Optional: `ratatui` TUI with a live position display
+- [ ] Test corpus: MP3/FLAC/Ogg/AAC decode tests (no encoders on the dev machine; WAV is covered by generated files)
+- [ ] Surround → stereo downmix (currently extra channels are dropped)
 
 ### Phase 2: Skin engine + main window (3–4 weeks)
 - [ ] `.wsz` parser: BMP sheets, `viscolor.txt`, `pledit.txt`, `region.txt` (non-rectangular windows), cursors

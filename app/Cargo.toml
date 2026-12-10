@@ -12,6 +12,7 @@ ampli-audio.workspace = true
 ampli-skin.workspace = true
 ampli-ui.workspace = true
 ampli-vis.workspace = true
+anyhow = "1.0.105"
 
 [lints]
 workspace = true
