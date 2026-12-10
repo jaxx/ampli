@@ -1,5 +1,9 @@
 //! ampli: a classic-skin-compatible music player.
 
+// Release builds on Windows are GUI-subsystem apps, so launching them does not
+// open a console window. Debug builds keep the console for logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod cli;
 mod gui;
 mod media;
