@@ -29,7 +29,7 @@ page. The builds are not code-signed yet, so the first launch needs one extra st
 | System | File | First launch |
 |---|---|---|
 | Windows 10/11 | `ampli_<version>_x64-setup.exe` (installer) or `…-portable.zip` | If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**. |
-| macOS 11+ (Apple silicon) | `ampli_<version>_aarch64.dmg` | Drag ampli to Applications. The first time, right-click it and choose **Open**, then **Open** again. |
+| macOS 11+ (Apple silicon) | `ampli_<version>_aarch64.dmg` | Drag ampli to Applications and open it. When macOS says it cannot verify the developer, go to **System Settings → Privacy & Security**, click **Open Anyway** next to ampli, and confirm. (Or run `xattr -dr com.apple.quarantine /Applications/ampli.app` once.) |
 | Linux (x86-64) | `ampli_<version>_amd64.deb` | `sudo apt install ./ampli_<version>_amd64.deb` |
 | | `ampli_<version>_x86_64.AppImage` | `chmod +x ampli_*.AppImage`, then run it. |
 

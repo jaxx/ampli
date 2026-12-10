@@ -23,8 +23,9 @@ jobs:
           # The oldest supported Ubuntu, so the AppImage runs on as many distros as possible.
           - os: ubuntu-22.04
             formats: deb,appimage
+          # The DMG is made in a later step, from the app once it is signed.
           - os: macos-latest
-            formats: app,dmg
+            formats: app
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +68,27 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: cargo packager --release -p ampli --formats ${{ matrix.formats }}
+
+      # Without a signing identity, cargo-packager leaves the bundle unsigned while the
+      # binary inside keeps the linker's ad-hoc signature. Gatekeeper then reports the
+      # downloaded app as "damaged" and offers no way to open it. An ad-hoc signature over
+      # the whole bundle turns that into the usual "unidentified developer" prompt.
+      # cargo-packager's own signing is built around a real certificate (hardened runtime,
+      # timestamps, notarization), so sign here and build the DMG from the signed app.
+      - name: Sign the app ad hoc and build the DMG (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "ampli") | .version')
+          cd target/release
+          xattr -cr ampli.app
+          codesign --force --deep --sign - ampli.app
+          codesign --verify --deep --strict --verbose=2 ampli.app
+          staging=$(mktemp -d)
+          cp -R ampli.app "$staging/"
+          ln -s /Applications "$staging/Applications"
+          hdiutil create -volname ampli -srcfolder "$staging" -ov -format UDZO \
+            "ampli_${version}_$(uname -m | sed 's/^arm64$/aarch64/; s/^x86_64$/x64/').dmg"
 
       - name: Add a portable zip (Windows)
         if: runner.os == 'Windows'
