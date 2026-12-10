@@ -36,6 +36,9 @@ pub fn sheet(sheet: Sheet) -> Bitmap {
         Sheet::Balance => balance(),
         Sheet::ShufRep => shufrep(),
         Sheet::Text => text(),
+        Sheet::EqMain => eqmain(),
+        Sheet::EqEx => eq_ex(),
+        Sheet::PlEdit => pledit(),
     }
 }
 
@@ -404,6 +407,371 @@ fn text() -> Bitmap {
     for c in all.chars() {
         let (col, row) = sprites::glyph_cell(c);
         draw_char(&mut bmp, col * 5, row * 6, c, ACCENT);
+    }
+    bmp
+}
+
+/// A title bar: body gradient, stripes either side of a centered label, and room for the
+/// small buttons at the right (from `buttons_x`).
+fn title_bar(bmp: &mut Bitmap, r: Rect, label: &str, active: bool, buttons_x: i32) {
+    let (stripe, ink) = if active {
+        (ACCENT_DIM, ACCENT)
+    } else {
+        (EDGE_LIGHT, MUTED)
+    };
+    bmp.vgradient(r, BODY_TOP, BODY_BOTTOM);
+    bmp.bevel(r, EDGE_LIGHT, EDGE_DARK);
+    let tw = text_width(label);
+    let tx = r.x + (r.w - tw) / 2;
+    let ty = r.y + (r.h - 5) / 2;
+    let (left_start, right_end) = (r.x + 6, buttons_x - 3);
+    for dy in [-1, 1, 3] {
+        let sy = ty + dy + 1;
+        bmp.fill(Rect::new(left_start, sy, tx - 5 - left_start, 1), stripe);
+        bmp.fill(
+            Rect::new(tx + tw + 5, sy, right_end - (tx + tw + 5), 1),
+            stripe,
+        );
+    }
+    draw_text(bmp, tx, ty, label, ink);
+}
+
+/// A 9x9 title-bar button: `icon` 0 = close, 1 = shade (bar at top), 2 = unshade (bar low).
+fn small_button(bmp: &mut Bitmap, x: i32, y: i32, icon: u8, pressed: bool) {
+    button_face(bmp, Rect::new(x, y, 9, 9), pressed);
+    let off = i32::from(pressed);
+    match icon {
+        0 => {
+            for i in 0..5 {
+                bmp.set(x + 2 + i + off, y + 2 + i + off, ICON);
+                bmp.set(x + 6 - i + off, y + 2 + i + off, ICON);
+            }
+        }
+        1 => bmp.fill(Rect::new(x + 2 + off, y + 2 + off, 5, 1), ICON),
+        _ => bmp.fill(Rect::new(x + 2 + off, y + 6 + off, 5, 1), ICON),
+    }
+}
+
+/// A labelled push button with an optional indicator light.
+fn labelled_button(bmp: &mut Bitmap, r: Rect, label: &str, pressed: bool, light: Option<bool>) {
+    button_face(bmp, r, pressed);
+    let off = i32::from(pressed);
+    let mut tx = r.x + (r.w - text_width(label)) / 2 + off;
+    if let Some(on) = light {
+        bmp.fill(
+            Rect::new(r.x + 4 + off, r.y + (r.h - 3) / 2 + off, 3, 3),
+            if on { ACCENT } else { GHOST },
+        );
+        tx += 3;
+    }
+    draw_text(bmp, tx, r.y + (r.h - 5) / 2 + off, label, ICON);
+}
+
+pub(crate) const EQ_BAND_LABELS: [&str; 10] = [
+    "60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K",
+];
+
+fn eqmain() -> Bitmap {
+    let mut bmp = Bitmap::new(275, 315, BODY_BOTTOM);
+    let body = Rect::new(0, 0, 275, 116);
+    bmp.vgradient(body, BODY_TOP, BODY_BOTTOM);
+    bmp.bevel(body, EDGE_LIGHT, EDGE_DARK);
+    lcd(&mut bmp, Rect::new(85, 16, 115, 21)); // graph frame
+    // Labels under the sliders, and the dB scale.
+    let center = |bmp: &mut Bitmap, cx: i32, y: i32, s: &str| {
+        draw_text(bmp, cx - text_width(s) / 2, y, s, MUTED);
+    };
+    center(&mut bmp, 21 + 7, 104, "PRE");
+    for (i, label) in EQ_BAND_LABELS.iter().enumerate() {
+        center(&mut bmp, 78 + 18 * i as i32 + 7, 104, label);
+    }
+    draw_text(&mut bmp, 49, 38, "+12", MUTED);
+    draw_text(&mut bmp, 49, 67, " 0", MUTED);
+    draw_text(&mut bmp, 49, 96, "-12", MUTED);
+    bmp.fill(Rect::new(70, 38, 1, 63), EDGE_DARK);
+    bmp.fill(Rect::new(71, 38, 1, 63), EDGE_LIGHT);
+
+    // Title bars with the window buttons drawn in.
+    for (y, active) in [(134, true), (149, false)] {
+        title_bar(&mut bmp, Rect::new(0, y, 275, 14), "EQUALIZER", active, 254);
+        small_button(&mut bmp, 254, y + 3, 1, false);
+        small_button(&mut bmp, 264, y + 3, 0, false);
+    }
+    small_button(&mut bmp, 0, 116, 0, false);
+    small_button(&mut bmp, 0, 125, 0, true);
+
+    // On / auto toggles: off, on, off pressed, on pressed.
+    for (i, (on, pressed)) in [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 10 + i as i32 * 59;
+        labelled_button(&mut bmp, Rect::new(x, 119, 26, 12), "ON", pressed, Some(on));
+        labelled_button(
+            &mut bmp,
+            Rect::new(x + 26, 119, 32, 12),
+            "AUTO",
+            pressed,
+            Some(on),
+        );
+    }
+
+    // Slider backgrounds: a groove filled from the bottom up to the value.
+    for frame in 0..sprites::EQ_SLIDER_FRAMES {
+        let s = sprites::eq_slider_frame(frame).rect;
+        let t = frame as f32 / (sprites::EQ_SLIDER_FRAMES - 1) as f32;
+        bmp.vgradient(s, BODY_TOP, BODY_BOTTOM);
+        let groove = Rect::new(s.x + 5, s.y, 4, s.h);
+        lcd(&mut bmp, groove);
+        let level = (t * (s.h - 2) as f32).round() as i32;
+        bmp.fill(
+            Rect::new(groove.x + 1, groove.y + groove.h - 1 - level, 2, level),
+            mix(ACCENT_DIM, WARM, t),
+        );
+        // Zero mark.
+        bmp.fill(Rect::new(s.x, s.y + s.h / 2, 2, 1), MUTED);
+        bmp.fill(Rect::new(s.x + 12, s.y + s.h / 2, 2, 1), MUTED);
+    }
+    for (y, pressed) in [(164, false), (176, true)] {
+        let r = Rect::new(0, y, 11, 11);
+        button_face(&mut bmp, r, pressed);
+        bmp.fill(
+            Rect::new(2, y + 5, 7, 1),
+            if pressed { ACCENT } else { ACCENT_DIM },
+        );
+    }
+    for (y, pressed) in [(164, false), (176, true)] {
+        labelled_button(
+            &mut bmp,
+            Rect::new(224, y, 44, 12),
+            "PRESETS",
+            pressed,
+            None,
+        );
+    }
+
+    // Graph background, its line colors (top = +12 dB) and the preamp line.
+    bmp.fill(Rect::new(0, 294, 113, 19), LCD);
+    for x in (0..113).step_by(4) {
+        bmp.set(x, 294 + 9, GHOST);
+    }
+    for row in 0..19 {
+        let t = row as f32 / 18.0;
+        let color = if t < 0.5 {
+            mix(WARM, ACCENT, t * 2.0)
+        } else {
+            mix(ACCENT, ACCENT_DIM, (t - 0.5) * 2.0)
+        };
+        bmp.set(115, 294 + row, color);
+    }
+    bmp.fill(Rect::new(0, 314, 113, 1), MUTED);
+    bmp
+}
+
+fn eq_ex() -> Bitmap {
+    let mut bmp = Bitmap::new(275, 56, BODY_BOTTOM);
+    for (y, active) in [(0, true), (15, false)] {
+        let r = Rect::new(0, y, 275, 14);
+        bmp.vgradient(r, BODY_TOP, BODY_BOTTOM);
+        bmp.bevel(r, EDGE_LIGHT, EDGE_DARK);
+        draw_text(
+            &mut bmp,
+            8,
+            y + 5,
+            "EQ",
+            if active { ACCENT } else { MUTED },
+        );
+        lcd(&mut bmp, Rect::new(60, y + 3, 99, 8));
+        lcd(&mut bmp, Rect::new(163, y + 3, 45, 8));
+        small_button(&mut bmp, 254, y + 3, 2, false);
+        small_button(&mut bmp, 264, y + 3, 0, false);
+    }
+    for x in [1, 4, 7, 11, 14, 17] {
+        bmp.fill(Rect::new(x, 30, 3, 7), ACCENT);
+    }
+    small_button(&mut bmp, 1, 38, 1, true);
+    small_button(&mut bmp, 1, 47, 2, true);
+    small_button(&mut bmp, 11, 38, 0, false);
+    small_button(&mut bmp, 11, 47, 0, true);
+    bmp
+}
+
+/// The playlist editor's tiles. Pieces are designed to join seamlessly in any number.
+fn pledit() -> Bitmap {
+    let mut bmp = Bitmap::new(280, 186, BODY_BOTTOM);
+    let top_base = |bmp: &mut Bitmap, r: Rect, active: bool, stripes: bool| {
+        bmp.vgradient(r, BODY_TOP, BODY_BOTTOM);
+        bmp.fill(Rect::new(r.x, r.y, r.w, 1), EDGE_LIGHT);
+        if stripes {
+            let color = if active { ACCENT_DIM } else { EDGE_LIGHT };
+            for sy in [7, 9, 11] {
+                bmp.fill(Rect::new(r.x, r.y + sy, r.w, 1), color);
+            }
+        }
+    };
+    for (y, active) in [(0, true), (21, false)] {
+        // Left corner.
+        let left = Rect::new(0, y, 25, 20);
+        top_base(&mut bmp, left, active, true);
+        bmp.fill(Rect::new(0, y, 1, 20), EDGE_LIGHT);
+        bmp.fill(Rect::new(0, y + 7, 6, 5), BODY_TOP);
+        // Title.
+        let title = Rect::new(26, y, 100, 20);
+        top_base(&mut bmp, title, active, true);
+        let label = "PLAYLIST";
+        let tx = 26 + (100 - text_width(label)) / 2;
+        bmp.fill(Rect::new(tx - 4, y + 5, text_width(label) + 8, 9), BODY_TOP);
+        draw_text(
+            &mut bmp,
+            tx,
+            y + 7,
+            label,
+            if active { ACCENT } else { MUTED },
+        );
+        // Tile.
+        top_base(&mut bmp, Rect::new(127, y, 25, 20), active, true);
+        // Right corner with the shade and close buttons.
+        let right = Rect::new(153, y, 25, 20);
+        top_base(&mut bmp, right, active, false);
+        bmp.fill(Rect::new(177, y, 1, 20), EDGE_DARK);
+        small_button(&mut bmp, 153 + 4, y + 3, 1, false);
+        small_button(&mut bmp, 153 + 14, y + 3, 0, false);
+    }
+    // Side tiles: the list sits between them.
+    let side = |bmp: &mut Bitmap, r: Rect| {
+        bmp.fill(r, BODY_BOTTOM);
+    };
+    side(&mut bmp, Rect::new(0, 42, 12, 29));
+    bmp.fill(Rect::new(0, 42, 1, 29), EDGE_LIGHT);
+    bmp.fill(Rect::new(11, 42, 1, 29), EDGE_DARK);
+    side(&mut bmp, Rect::new(31, 42, 20, 29));
+    bmp.fill(Rect::new(31, 42, 1, 29), EDGE_LIGHT);
+    bmp.fill(Rect::new(36, 42, 8, 29), LCD); // scroll groove
+    bmp.fill(Rect::new(50, 42, 1, 29), EDGE_DARK);
+    // Scroll handles and pressed title buttons.
+    for (x, pressed) in [(52, false), (61, true)] {
+        let r = Rect::new(x, 53, 8, 18);
+        button_face(&mut bmp, r, pressed);
+        let grip = if pressed { ACCENT } else { ACCENT_DIM };
+        for gy in [6, 8, 10] {
+            bmp.fill(Rect::new(x + 2, 53 + gy, 4, 1), grip);
+        }
+    }
+    small_button(&mut bmp, 52, 42, 0, true);
+    small_button(&mut bmp, 62, 42, 1, true);
+    small_button(&mut bmp, 150, 42, 2, true);
+    // Windowshade pieces.
+    for r in [Rect::new(72, 42, 25, 14), Rect::new(72, 57, 25, 14)] {
+        bmp.vgradient(r, BODY_TOP, BODY_BOTTOM);
+        bmp.fill(Rect::new(r.x, r.y, r.w, 1), EDGE_LIGHT);
+        bmp.fill(Rect::new(r.x, r.y + 13, r.w, 1), EDGE_DARK);
+    }
+    bmp.fill(Rect::new(72, 42, 1, 14), EDGE_LIGHT);
+    for (y, active) in [(57, false), (42, true)] {
+        let r = Rect::new(99, y, 50, 14);
+        bmp.vgradient(r, BODY_TOP, BODY_BOTTOM);
+        bmp.bevel(r, EDGE_LIGHT, EDGE_DARK);
+        bmp.fill(Rect::new(99, y, 1, 14), BODY_TOP);
+        small_button(&mut bmp, 99 + 29, y + 3, 2, false);
+        small_button(&mut bmp, 99 + 39, y + 3, 0, false);
+        bmp.fill(
+            Rect::new(99 + 39, y + 1, 9, 1),
+            if active { ACCENT } else { EDGE_LIGHT },
+        );
+    }
+
+    // Bottom bar: tile, left corner (menu buttons), right corner (time, mini transport,
+    // list button, resize grip) and the visualizer box.
+    let bottom_base = |bmp: &mut Bitmap, r: Rect| {
+        bmp.vgradient(r, BODY_TOP, BODY_BOTTOM);
+        bmp.fill(Rect::new(r.x, r.y, r.w, 1), EDGE_DARK);
+        bmp.fill(Rect::new(r.x, r.y + 1, r.w, 1), EDGE_LIGHT);
+        bmp.fill(Rect::new(r.x, r.y + r.h - 1, r.w, 1), EDGE_DARK);
+    };
+    bottom_base(&mut bmp, Rect::new(179, 0, 25, 38));
+    bottom_base(&mut bmp, Rect::new(205, 0, 75, 38));
+    lcd(&mut bmp, Rect::new(205 + 2, 11, 72, 22));
+    let left = Rect::new(0, 72, 125, 38);
+    bottom_base(&mut bmp, left);
+    bmp.fill(Rect::new(0, 72, 1, 38), EDGE_LIGHT);
+    for (x, label) in [(14, "ADD"), (43, "REM"), (72, "SEL"), (101, "MISC")] {
+        labelled_button(&mut bmp, Rect::new(x, 72 + 8, 22, 18), label, false, None);
+    }
+    let right = Rect::new(126, 72, 150, 38);
+    bottom_base(&mut bmp, right);
+    bmp.fill(Rect::new(275, 72, 1, 38), EDGE_DARK);
+    lcd(&mut bmp, Rect::new(126 + 5, 72 + 8, 96, 10)); // running time
+    lcd(&mut bmp, Rect::new(126 + 64, 72 + 21, 40, 10)); // mini time
+    // Mini transport: previous, play, pause, stop, next, eject (10x10 each).
+    let mx = 126 + 3;
+    let my = 72 + 24;
+    bmp.fill(Rect::new(mx + 2, my, 1, 5), ICON);
+    triangle(&mut bmp, mx + 6, my, 5, false, ICON);
+    triangle(&mut bmp, mx + 13, my, 5, true, ICON);
+    bmp.fill(Rect::new(mx + 22, my, 2, 5), ICON);
+    bmp.fill(Rect::new(mx + 25, my, 2, 5), ICON);
+    bmp.fill(Rect::new(mx + 32, my, 5, 5), ICON);
+    triangle(&mut bmp, mx + 42, my, 5, true, ICON);
+    bmp.fill(Rect::new(mx + 46, my, 1, 5), ICON);
+    for row in 0..3 {
+        bmp.fill(Rect::new(mx + 54 - row, my + row, row * 2 + 1, 1), ICON);
+    }
+    bmp.fill(Rect::new(mx + 52, my + 4, 5, 1), ICON);
+    labelled_button(
+        &mut bmp,
+        Rect::new(126 + 106, 72 + 8, 22, 18),
+        "LIST",
+        false,
+        None,
+    );
+    // Scroll arrows.
+    for (y, up) in [(72 + 2, true), (72 + 8, false)] {
+        for row in 0..3 {
+            let w = if up { row * 2 + 1 } else { 5 - row * 2 };
+            bmp.fill(
+                Rect::new(126 + 135 + 4 - w / 2 - 1, y + 1 + row, w, 1),
+                MUTED,
+            );
+        }
+    }
+    // Resize grip.
+    for i in 0..4 {
+        let d = 4 + i * 3;
+        for j in 0..=d {
+            bmp.set(
+                126 + 148 - j,
+                72 + 36 - d + j,
+                if i % 2 == 0 { EDGE_LIGHT } else { EDGE_DARK },
+            );
+        }
+    }
+
+    // Menu items (normal, then hovered 23 pixels right) and the bars beside open menus.
+    let menus: [(i32, i32, &[&str]); 5] = [
+        (0, 48, &["URL", "DIR", "FILE"]),
+        (54, 100, &["ALL", "CROP", "SEL", "MISC"]),
+        (104, 150, &["INV", "NONE", "ALL"]),
+        (154, 200, &["SORT", "INFO", "OPTS"]),
+        (204, 250, &["NEW", "SAVE", "LOAD"]),
+    ];
+    for (x, bar_x, labels) in menus {
+        for (i, label) in labels.iter().enumerate() {
+            let y = 111 + i as i32 * 19;
+            for (dx, hover) in [(0, false), (23, true)] {
+                let r = Rect::new(x + dx, y, 22, 18);
+                bmp.fill(r, if hover { ACCENT_DIM } else { BODY_TOP });
+                bmp.frame(r, EDGE_DARK);
+                draw_text(
+                    &mut bmp,
+                    r.x + (22 - text_width(label)) / 2,
+                    y + 7,
+                    label,
+                    if hover { ICON } else { MUTED },
+                );
+            }
+        }
+        let bar = sprites::pl_menu_bar(bar_x, labels.len() as i32).rect;
+        bmp.fill(bar, ACCENT_DIM);
     }
     bmp
 }

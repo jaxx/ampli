@@ -19,6 +19,15 @@ pub enum Notice {
     Output(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reorder {
+    Title,
+    FileName,
+    Path,
+    Reverse,
+    Randomize,
+}
+
 pub struct Session {
     pub player: Player,
     pub playlist: Playlist,
@@ -32,6 +41,8 @@ pub struct Session {
     volume: f32,
     /// Average bitrate of the current track, from file size and duration.
     kbps: Option<u32>,
+    /// Bumped whenever playlist contents, order or titles change.
+    revision: u64,
 }
 
 impl Session {
@@ -44,6 +55,7 @@ impl Session {
             starting: false,
             volume: 0.8,
             kbps: None,
+            revision: 0,
         };
         session.player.set_volume(session.volume);
         session
@@ -59,6 +71,18 @@ impl Session {
 
     pub fn kbps(&self) -> Option<u32> {
         self.kbps
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Call after changing the playlist: refreshes the display and the gapless queue.
+    fn playlist_changed(&mut self) {
+        self.revision += 1;
+        if self.player.status().state != PlayState::Stopped {
+            self.player.set_next(self.next_queued());
+        }
     }
 
     fn queued(&self, id: EntryId) -> Option<QueuedTrack> {
@@ -116,6 +140,7 @@ impl Session {
                         entry.track.title = Some(title);
                     }
                     entry.track.duration = info.duration.or(entry.track.duration);
+                    self.revision += 1;
                     if let (Location::File(path), Some(duration)) =
                         (&entry.track.location, info.duration)
                     {
@@ -254,9 +279,112 @@ impl Session {
         }
         self.playlist = playlist;
         self.failures = 0;
+        self.revision += 1;
         if let Some(first) = self.playlist.advance(Advance::Manual) {
             self.play_entry(first);
         }
+    }
+
+    /// Replaces the playlist with `paths` without starting playback.
+    pub fn replace(&mut self, paths: &[PathBuf]) {
+        let mut playlist = Playlist::new();
+        playlist.set_repeat(self.playlist.repeat());
+        for path in paths {
+            add_path(&mut playlist, &path.to_string_lossy());
+        }
+        if self.playlist.shuffle() {
+            playlist.set_shuffle(true, seed());
+        }
+        self.playlist = playlist;
+        self.failures = 0;
+        self.playlist_changed();
+    }
+
+    /// Appends files, folders or playlists.
+    pub fn enqueue(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            add_path(&mut self.playlist, &path.to_string_lossy());
+        }
+        self.playlist_changed();
+    }
+
+    pub fn remove(&mut self, ids: &[EntryId]) {
+        self.playlist.remove_many(ids);
+        self.playlist_changed();
+    }
+
+    pub fn crop(&mut self, ids: &[EntryId]) {
+        if !ids.is_empty() {
+            self.playlist.crop(ids);
+            self.playlist_changed();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.playlist.clear();
+        self.playlist_changed();
+    }
+
+    /// Removes entries whose files no longer exist.
+    pub fn remove_missing(&mut self) -> usize {
+        let missing: Vec<EntryId> = self
+            .playlist
+            .entries()
+            .iter()
+            .filter(|e| matches!(&e.track.location, Location::File(p) if !p.exists()))
+            .map(|e| e.id)
+            .collect();
+        self.remove(&missing);
+        missing.len()
+    }
+
+    /// Removes later entries that point at the same file as an earlier one.
+    pub fn remove_duplicates(&mut self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let duplicates: Vec<EntryId> = self
+            .playlist
+            .entries()
+            .iter()
+            .filter(|e| !seen.insert(e.track.location.clone()))
+            .map(|e| e.id)
+            .collect();
+        self.remove(&duplicates);
+        duplicates.len()
+    }
+
+    pub fn move_entries(&mut self, ids: &[EntryId], delta: isize) {
+        if self.playlist.move_entries(ids, delta) != 0 {
+            self.playlist_changed();
+        }
+    }
+
+    /// Sorts, reverses or randomizes the display order.
+    pub fn reorder(&mut self, how: Reorder) {
+        match how {
+            Reorder::Title => self
+                .playlist
+                .sort_by_key(|t| t.display_title().to_lowercase()),
+            Reorder::FileName => self.playlist.sort_by_key(|t| match &t.location {
+                Location::File(p) => p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default(),
+                Location::Url(u) => u.to_lowercase(),
+            }),
+            Reorder::Path => self.playlist.sort_by_key(|t| match &t.location {
+                Location::File(p) => p.to_string_lossy().to_lowercase(),
+                Location::Url(u) => u.to_lowercase(),
+            }),
+            Reorder::Reverse => self.playlist.reverse(),
+            Reorder::Randomize => self.playlist.randomize(seed()),
+        }
+        self.playlist_changed();
+    }
+
+    pub fn save_playlist(&self, path: &Path) -> std::io::Result<()> {
+        let format = PlaylistFormat::from_path(path).unwrap_or(PlaylistFormat::M3u);
+        let text = format.write(self.playlist.entries().iter().map(|e| &e.track));
+        std::fs::write(path, text)
     }
 }
 

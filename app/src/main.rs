@@ -3,15 +3,17 @@
 mod cli;
 mod gui;
 mod session;
+mod settings;
 
 use std::path::PathBuf;
 
 use ampli_audio::Player;
-use ampli_core::Playlist;
+use ampli_core::{Playlist, PlaylistFormat, write_eqf};
 use ampli_skin::Skin;
 use anyhow::{Context, Result, bail};
 
 use crate::session::Session;
+use crate::settings::{Settings, config_dir, write_atomically};
 
 fn usage() -> String {
     format!(
@@ -19,7 +21,8 @@ fn usage() -> String {
          Usage: ampli [--skin <file.wsz|folder>] [--cli] [files, folders or playlists]...\n\n\
          Opens the player window. Drop audio files, folders or .wsz skins on it.\n\
          Keys: z/x/c/v/b previous/play/pause/stop/next, arrows seek and volume,\n\
-         s shuffle, r repeat, Ctrl+D double size, Ctrl+W windowshade.\n\n\
+         s shuffle, r repeat, Alt+G equalizer, Alt+E playlist, Ctrl+D double size,\n\
+         Ctrl+W windowshade. Settings and the playlist are kept between runs.\n\n\
          --cli runs the line-based player instead.\n\n{}",
         ampli_core::VERSION,
         cli::HELP
@@ -52,27 +55,102 @@ fn main() -> Result<()> {
     }
 
     let player = Player::new().context("cannot open the audio output")?;
-    let mut session = Session::new(player, playlist);
+    let session = Session::new(player, playlist);
 
     if cli_mode {
         cli::run(session);
         return Ok(());
     }
 
+    run_gui(session, skin_path, !inputs.is_empty())
+}
+
+fn load_skin(path: &std::path::Path) -> Result<Skin> {
+    let skin = Skin::load(path).with_context(|| format!("cannot load skin {}", path.display()))?;
+    for warning in skin.warnings() {
+        eprintln!("skin {}: {warning}", skin.name());
+    }
+    Ok(skin)
+}
+
+fn run_gui(mut session: Session, skin_path: Option<PathBuf>, has_inputs: bool) -> Result<()> {
+    let dir = config_dir();
+    let mut settings = dir.as_deref().map(Settings::load).unwrap_or_default();
+
+    // An explicit --skin wins; a remembered skin that no longer loads falls back quietly.
     let skin = match &skin_path {
         Some(path) => {
-            let skin =
-                Skin::load(path).with_context(|| format!("cannot load skin {}", path.display()))?;
-            for warning in skin.warnings() {
-                eprintln!("skin {}: {warning}", skin.name());
-            }
-            skin
+            settings.layout.skin = Some(path.clone());
+            load_skin(path)?
         }
-        None => Skin::builtin(),
+        None => match settings.layout.skin.clone() {
+            Some(path) => load_skin(&path).unwrap_or_else(|e| {
+                eprintln!("{e:#}");
+                settings.layout.skin = None;
+                Skin::builtin()
+            }),
+            None => Skin::builtin(),
+        },
     };
-    if !session.playlist.is_empty() {
+
+    session.set_volume(settings.volume);
+    session.player.set_balance(settings.balance);
+    session.player.set_eq(settings.eq);
+    session.set_repeat(settings.repeat);
+    if has_inputs {
         session.play();
+    } else if let Some(dir) = &dir {
+        // Restore the last playlist, without starting playback.
+        let saved = dir.join("playlist.m3u8");
+        if saved.is_file() {
+            session.replace(&[saved]);
+            if let Some(id) = settings
+                .current
+                .and_then(|i| session.playlist.entries().get(i))
+                .map(|e| e.id)
+            {
+                session.playlist.set_current(id);
+            }
+        }
     }
-    ampli_ui::run(gui::Gui::new(session), skin)?;
+    if settings.shuffle {
+        session.toggle_shuffle();
+    }
+
+    let imported = dir
+        .as_deref()
+        .map(gui::load_imported_presets)
+        .unwrap_or_default();
+    let mut gui = gui::Gui::new(session, settings.eq_auto, imported);
+    let result = ampli_ui::run(&mut gui, skin, &mut settings.layout);
+
+    if let Some(dir) = &dir {
+        let s = &gui.session;
+        settings.volume = s.volume();
+        settings.balance = s.player.balance();
+        settings.eq = s.player.eq();
+        settings.eq_auto = gui.eq_auto;
+        settings.shuffle = s.playlist.shuffle();
+        settings.repeat = s.playlist.repeat();
+        settings.current = s
+            .playlist
+            .current_id()
+            .and_then(|id| s.playlist.index_of(id));
+        let playlist = PlaylistFormat::M3u.write(s.playlist.entries().iter().map(|e| &e.track));
+        let saved = settings
+            .save(dir)
+            .and_then(|()| write_atomically(&dir.join("playlist.m3u8"), playlist.as_bytes()))
+            .and_then(|()| {
+                if gui.imported.is_empty() {
+                    Ok(())
+                } else {
+                    write_atomically(&dir.join("presets.eqf"), &write_eqf(&gui.imported))
+                }
+            });
+        if let Err(e) = saved {
+            eprintln!("cannot save settings in {}: {e}", dir.display());
+        }
+    }
+    result?;
     Ok(())
 }

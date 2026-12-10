@@ -13,6 +13,7 @@ ampli-skin.workspace = true
 ampli-ui.workspace = true
 ampli-vis.workspace = true
 anyhow = "1.0.105"
+rfd = "0.18.0"
 
 [lints]
 workspace = true

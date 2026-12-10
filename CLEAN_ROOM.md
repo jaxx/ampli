@@ -35,3 +35,7 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-10 | Sprite coordinates of the classic skin sheets (`ampli-skin/src/sprites.rs`) | Webamp `packages/webamp/js/skinSprites.ts` (MIT) |
 | 2026-12-10 | Main-window element positions (`ampli-ui/src/main_window.rs`) | Webamp `packages/webamp/css/main-window.css` (MIT) |
 | 2026-12-10 | Default skin artwork and 4×5 pixel font | Original, drawn in code (`ampli-skin/src/default_skin.rs`, `font.rs`) |
+| 2026-12-10 | Equalizer and playlist sprite coordinates (`ampli-skin/src/sprites.rs`) | Webamp `packages/webamp/js/skinSprites.ts` (MIT) |
+| 2026-12-10 | Equalizer and playlist element positions (`ampli-ui/src/eq_window.rs`, `playlist_window.rs`) | Webamp `packages/webamp/css/equalizer-window.css`, `playlist-window.css` (MIT) |
+| 2026-12-10 | `.eqf` preset file layout (`ampli-core/src/eq_preset.rs`) | Publicly documented interoperability format |
+| 2026-12-10 | Built-in EQ presets, equalizer/playlist artwork, proportional list font | Original (`eq_preset.rs`, `default_skin.rs`, `list_font.rs`) |

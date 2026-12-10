@@ -134,7 +134,7 @@ pub fn parse_region(text: &str) -> Regions {
             .get("pointlist")
             .map(|v| numbers(v))
             .unwrap_or_default();
-        let mut points = coords.chunks_exact(2).map(|p| (p[0], p[1]));
+        let mut points = coords.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y));
         counts
             .iter()
             .map(|&n| points.by_ref().take(n.max(0) as usize).collect::<Polygon>())

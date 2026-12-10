@@ -1,10 +1,15 @@
-//! Renders the main window with the built-in skin to PNG files for visual review.
+//! Renders the windows with the built-in skin to PNG files for visual review.
 //! Output: `target/tmp/ui-snapshots/*.png` (printed by the test).
 
+use std::rc::Rc;
 use std::time::Duration;
 
-use ampli_skin::{Bitmap, Skin};
-use ampli_ui::{MainWindow, Transport, View};
+use ampli_core::{Location, Playlist, Track};
+use ampli_skin::{Bitmap, Rect, Skin};
+use ampli_ui::{
+    Action, EqWindow, MainWindow, Menu, MenuItem, Pane, PlaylistWindow, Pointer, Transport, View,
+    playlist_window,
+};
 
 fn save(name: &str, bmp: &Bitmap, scale: i32) -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-snapshots");
@@ -25,7 +30,14 @@ fn save(name: &str, bmp: &Bitmap, scale: i32) -> std::path::PathBuf {
 }
 
 fn view() -> View {
-    View {
+    let mut pl = Playlist::new();
+    let ids: Vec<_> = (0..14)
+        .map(|i| pl.push(Track::new(Location::File(format!("{i}.mp3").into()))))
+        .collect();
+    let mut rows = playlist_window::sample_rows(&ids);
+    rows[2].title = "Ünïcödé Band – Façade (Live) [Remaster]".into();
+    rows[5].duration = None;
+    let mut view = View {
         transport: Transport::Playing,
         position: Duration::from_secs(83),
         duration: Some(Duration::from_secs(225)),
@@ -36,32 +48,104 @@ fn view() -> View {
         volume: 0.7,
         balance: -0.3,
         shuffle: true,
-        playlist_open: true,
         ..Default::default()
-    }
+    };
+    view.eq.enabled = true;
+    view.eq.preamp_db = -3.0;
+    view.eq.bands_db = [6.0, 4.5, 2.0, 0.0, -2.0, -3.5, -1.0, 2.0, 4.0, 5.0];
+    view.playlist.rows = Rc::from(rows);
+    view.playlist.current = Some(ids[1]);
+    view
+}
+
+/// Renders a pane into a canvas of its size.
+fn render(pane: &dyn Pane, skin: &Skin, view: &View) -> Bitmap {
+    let (w, h) = pane.size();
+    let mut canvas = Bitmap::new(w, h, 0);
+    pane.render(skin, view, &mut canvas);
+    canvas
 }
 
 #[test]
 fn render_snapshots() {
     let skin = Skin::builtin();
-    let mut window = MainWindow::new();
-    let mut canvas = Bitmap::new(275, 116, 0);
+    let view = view();
 
-    window.render(&skin, &view(), &mut canvas);
-    println!("{}", save("main-playing", &canvas, 3).display());
+    let mut main = MainWindow::new();
+    main.equalizer_open = true;
+    main.playlist_open = true;
+    let mut eq = EqWindow::new();
+    let mut pl = PlaylistWindow::new();
+    pl.height_steps = 3;
+    pl.width_steps = 1;
+    pl.set_focused(true);
+    // Select two rows: click, then ctrl-click.
+    for (y, ctrl) in [(40, false), (62, true)] {
+        let p = Pointer {
+            ctrl,
+            ..Pointer::at(60, y)
+        };
+        pl.pointer_down(p, &view);
+        pl.pointer_up(p, &view);
+    }
 
-    window.render(
-        &skin,
-        &View {
-            transport: Transport::Stopped,
-            ..view()
-        },
-        &mut canvas,
+    // The three windows docked in a column, as they open by default.
+    let parts = [
+        render(&main, &skin, &view),
+        render(&eq, &skin, &view),
+        render(&pl, &skin, &view),
+    ];
+    let width = parts.iter().map(Bitmap::width).max().unwrap();
+    let height = parts.iter().map(Bitmap::height).sum();
+    let mut all = Bitmap::new(width, height, 0x202020);
+    let mut y = 0;
+    for part in &parts {
+        all.blit(part, Rect::new(0, 0, part.width(), part.height()), 0, y);
+        y += part.height();
+    }
+    println!("{}", save("docked", &all, 2).display());
+
+    // Shade modes.
+    main.shade = true;
+    eq.shade = true;
+    pl.shade = true;
+    let parts = [
+        render(&main, &skin, &view),
+        render(&eq, &skin, &view),
+        render(&pl, &skin, &view),
+    ];
+    let mut shades = Bitmap::new(width, 14 * 3, 0x202020);
+    for (i, part) in parts.iter().enumerate() {
+        shades.blit(
+            part,
+            Rect::new(0, 0, part.width(), part.height()),
+            0,
+            i as i32 * 14,
+        );
+    }
+    println!("{}", save("shaded", &shades, 3).display());
+
+    // An open playlist menu (press on REM and hold).
+    pl.shade = false;
+    let rem = Pointer::at(50, pl.height() - 25);
+    pl.pointer_down(rem, &view);
+    pl.pointer_move(Pointer::at(50, pl.height() - 25 - 18), &view);
+    println!(
+        "{}",
+        save("playlist-menu", &render(&pl, &skin, &view), 3).display()
     );
-    println!("{}", save("main-stopped", &canvas, 3).display());
 
-    window.shade = true;
-    let mut shade = Bitmap::new(275, 14, 0);
-    window.render(&skin, &view(), &mut shade);
-    println!("{}", save("main-shade", &shade, 3).display());
+    // A popup menu.
+    let mut menu = Menu::new(vec![
+        MenuItem::checked("Equalizer", Action::ToggleEqualizer, true),
+        MenuItem::checked("Playlist editor", Action::TogglePlaylist, false),
+        MenuItem::Separator,
+        MenuItem::new("Load skin...", Action::LoadSkin),
+        MenuItem::Disabled("Nothing here".into()),
+    ]);
+    menu.hover(10, 18);
+    let (w, h) = menu.size();
+    let mut canvas = Bitmap::new(w, h, 0);
+    menu.render(&skin, &mut canvas);
+    println!("{}", save("menu", &canvas, 3).display());
 }

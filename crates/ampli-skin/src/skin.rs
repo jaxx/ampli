@@ -230,6 +230,14 @@ mod tests {
         assert_eq!(skin.sheet(Sheet::Main).height(), 116);
         assert_eq!(skin.sheet(Sheet::Text).width(), 155);
         assert_eq!(skin.sheet(Sheet::Volume).height(), 433);
+        for (sheet, size) in [
+            (Sheet::EqMain, (275, 315)),
+            (Sheet::EqEx, (275, 56)),
+            (Sheet::PlEdit, (280, 186)),
+        ] {
+            let bmp = skin.sheet(sheet);
+            assert_eq!((bmp.width(), bmp.height()), size, "{sheet:?}");
+        }
     }
 
     #[test]

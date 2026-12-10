@@ -6,7 +6,7 @@ A music player written in Rust that loads classic `.wsz` skins.
 > Llama Group. "Winamp" is a trademark of its respective owner. ampli contains no Winamp source
 > code; see [CLEAN_ROOM.md](CLEAN_ROOM.md).
 
-Status: **phase 2** (skinned main window; equalizer and playlist windows next). See [PLAN.md](PLAN.md) for the roadmap.
+Status: **phase 3** (main, equalizer and playlist windows with docking; visualizer next). See [PLAN.md](PLAN.md) for the roadmap.
 
 ## Layout
 

@@ -143,15 +143,29 @@ Key design rules:
       (`numbers.bmp` / `nums_ex.bmp`, click for remaining time), mono/stereo, kbps/kHz, shuffle/repeat, EQ/PL toggles
 - [x] Window dragging; windowshade mode (Ctrl+W or the title-bar button)
 - [x] Drag and drop: audio files/folders/playlists replace the playlist; `.wsz` files switch skin
-- [ ] File dialog for the eject button; options menu; visualizer (phase 4)
+- [x] File dialog for the eject button; options menu (done in phase 3)
+- [ ] Visualizer (phase 4); `region.txt` window shapes and skin cursors
 - **Milestone: plays music with a classic skin loaded** (`ampli --skin file.wsz music/`). Verified with the
   built-in skin and generated test archives; still to verify against real-world `.wsz` skins
 
 ### Phase 3: EQ + Playlist windows (3 weeks)
-- [ ] Equalizer window: sliders, the EQ curve graph, presets (your own preset format; optionally import `.eqf`)
-- [ ] Playlist editor: resizable, scrolling, selection, drag-and-drop files, sort/randomize, the bottom button menus
-- [ ] Docking/snapping between the three windows; persist positions
-- [ ] Keyboard shortcuts (Z/X/C/V/B, etc.) and global media keys
+- [x] Equalizer window: preamp and 10 band sliders, on/auto, response graph, windowshade with volume/balance
+- [x] Presets: original built-in set; import/export of classic `.eqf` preset files (imports are kept between runs)
+- [x] Playlist editor: resizable in 25×29 steps, scrolling (wheel, scrollbar, arrows), click/Ctrl/Shift selection,
+      double-click to play, drag to reorder, Delete/Enter/arrows/Ctrl+A, files dropped on it are appended
+- [x] Bottom-bar menus: add (file, folder; URL is phase 4), remove (all, crop, selected, missing, duplicates),
+      select (invert, none, all), misc (sort by title/file name/path, reverse, randomize, file info), list (new, save, load)
+- [x] Running time, mini transport, windowshade mode; original proportional list font, in the skin's `pledit.txt` colors
+- [x] Popup menus (main options, EQ presets, sort, remove misc) in their own window
+- [x] Docking: windows snap to each other and to screen edges; windows touching the main window move with it and
+      stay attached through windowshade and double size
+- [x] Settings kept between runs: window positions/state, skin, volume, balance, shuffle/repeat, EQ, the playlist
+- [x] Keyboard shortcuts in every window (Alt+G equalizer, Alt+E playlist); media keys while an ampli window is focused
+- [ ] Global media keys (when another app has the focus): needs a per-OS integration (SMTC / MPRIS / MediaPlayer
+      framework), planned with phase 4 polish
+- [ ] "Auto" EQ (per-track presets) is stored and shown but has no effect yet
+- **Milestone: the three classic windows work together.** Verified live on Windows (docking, snapping, resize,
+  shade, double size, presets popup, double-click play, settings restore); not yet tested on Linux or macOS
 
 ### Phase 4: Visualizer & polish (2 weeks)
 - [ ] Audio tap → FFT → classic spectrum analyzer (bars + peaks) and oscilloscope, using `viscolor.txt`

@@ -5,70 +5,15 @@
 
 use std::time::Duration;
 
-use ampli_skin::sprites::{self, ButtonSprites, Sprite};
+use ampli_skin::sprites::{self, ButtonSprites};
 use ampli_skin::{Bitmap, Rect, Skin};
+
+use crate::render::Renderer;
+use crate::view::{Action, MenuKind, Pane, Pointer, Transport, View};
 
 pub const WIDTH: i32 = 275;
 pub const HEIGHT: i32 = 116;
 pub const SHADE_HEIGHT: i32 = 14;
-
-/// Playback state as the UI shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Transport {
-    #[default]
-    Stopped,
-    Playing,
-    Paused,
-}
-
-/// Everything the main window displays, provided by the application each frame.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct View {
-    pub transport: Transport,
-    pub position: Duration,
-    pub duration: Option<Duration>,
-    /// Marquee text, e.g. "3. Artist - Title (3:45)".
-    pub title: String,
-    pub kbps: Option<u32>,
-    pub khz: Option<u32>,
-    pub channels: Option<usize>,
-    /// 0.0 ..= 1.0
-    pub volume: f32,
-    /// -1.0 (left) ..= 1.0 (right)
-    pub balance: f32,
-    pub shuffle: bool,
-    pub repeat: bool,
-    pub equalizer_open: bool,
-    pub playlist_open: bool,
-}
-
-/// What a user interaction asks for.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Action {
-    Previous,
-    Play,
-    Pause,
-    Stop,
-    Next,
-    Eject,
-    /// Seek to a fraction (0.0 ..= 1.0) of the track.
-    Seek(f32),
-    /// Seek relative to the current position, in seconds.
-    SeekBy(f32),
-    SetVolume(f32),
-    VolumeBy(f32),
-    SetBalance(f32),
-    ToggleShuffle,
-    ToggleRepeat,
-    ToggleEqualizer,
-    TogglePlaylist,
-    // Handled by the window itself:
-    Close,
-    Minimize,
-    ToggleShade,
-    ToggleDoubleSize,
-    DragWindow,
-}
 
 /// Interactive parts of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +93,9 @@ pub struct MainWindow {
     pub shade: bool,
     pub double_size: bool,
     pub focused: bool,
+    /// Whether the equalizer and playlist windows are open (lights their buttons).
+    pub equalizer_open: bool,
+    pub playlist_open: bool,
     /// Show remaining instead of elapsed time.
     pub time_remaining: bool,
     /// The control the pointer went down on, while the button is held.
@@ -283,7 +231,8 @@ impl MainWindow {
             Control::Repeat => Action::ToggleRepeat,
             Control::Equalizer => Action::ToggleEqualizer,
             Control::Playlist => Action::TogglePlaylist,
-            Control::Options | Control::TitleBar | Control::Time => return None,
+            Control::Options => Action::OpenMenu(MenuKind::Options),
+            Control::TitleBar | Control::Time => return None,
             Control::Volume | Control::Balance | Control::Position => return None,
         })
     }
@@ -417,12 +366,12 @@ impl MainWindow {
         );
 
         r.draw(
-            sprites::EQ_BUTTON.get(view.equalizer_open, self.is_pressed(Control::Equalizer)),
+            sprites::EQ_BUTTON.get(self.equalizer_open, self.is_pressed(Control::Equalizer)),
             EQUALIZER.x,
             EQUALIZER.y,
         );
         r.draw(
-            sprites::PLAYLIST_BUTTON.get(view.playlist_open, self.is_pressed(Control::Playlist)),
+            sprites::PLAYLIST_BUTTON.get(self.playlist_open, self.is_pressed(Control::Playlist)),
             PLAYLIST.x,
             PLAYLIST.y,
         );
@@ -548,7 +497,7 @@ impl MainWindow {
 
     /// Paused time blinks: one second on, one off.
     fn time_visible(&self, view: &View) -> bool {
-        view.transport != Transport::Paused || self.clock.as_secs() % 2 == 0
+        view.transport != Transport::Paused || self.clock.as_secs().is_multiple_of(2)
     }
 
     /// (negative, minutes, seconds) for the time display.
@@ -594,55 +543,33 @@ impl MainWindow {
     }
 }
 
-/// Draws sprites from a skin onto a canvas.
-struct Renderer<'a> {
-    skin: &'a Skin,
-    canvas: &'a mut Bitmap,
-}
-
-impl Renderer<'_> {
-    fn draw(&mut self, sprite: Sprite, x: i32, y: i32) {
-        self.canvas
-            .blit(self.skin.sheet(sprite.sheet), sprite.rect, x, y);
+impl Pane for MainWindow {
+    fn size(&self) -> (i32, i32) {
+        MainWindow::size(self)
     }
 
-    fn button(&mut self, sprites: ButtonSprites, pressed: bool, x: i32, y: i32) {
-        self.draw(
-            if pressed {
-                sprites.pressed
-            } else {
-                sprites.normal
-            },
-            x,
-            y,
-        );
+    fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
     }
 
-    fn text(&mut self, text: &str, x: i32, y: i32) {
-        for (i, c) in text.chars().enumerate() {
-            self.draw(sprites::glyph(c), x + i as i32 * sprites::GLYPH_WIDTH, y);
-        }
+    fn tick(&mut self, dt: Duration) {
+        MainWindow::tick(self, dt);
     }
 
-    /// Right-aligns `text` in a field `chars` characters wide.
-    fn text_right(&mut self, text: &str, x: i32, y: i32, chars: usize) {
-        let pad = chars.saturating_sub(text.chars().count()) as i32;
-        self.text(text, x + pad * sprites::GLYPH_WIDTH, y);
+    fn pointer_down(&mut self, p: Pointer, view: &View) -> Option<Action> {
+        MainWindow::pointer_down(self, p.x, p.y, view)
     }
 
-    fn text_clipped(&mut self, text: &str, x: i32, y: i32, clip: Rect) {
-        for (i, c) in text.chars().enumerate() {
-            let gx = x + i as i32 * sprites::GLYPH_WIDTH;
-            if gx >= clip.x + clip.w {
-                break;
-            }
-            if gx + sprites::GLYPH_WIDTH <= clip.x {
-                continue;
-            }
-            let glyph = sprites::glyph(c);
-            self.canvas
-                .blit_clipped(self.skin.sheet(glyph.sheet), glyph.rect, gx, y, clip);
-        }
+    fn pointer_move(&mut self, p: Pointer, view: &View) -> Option<Action> {
+        MainWindow::pointer_move(self, p.x, p.y, view)
+    }
+
+    fn pointer_up(&mut self, p: Pointer, _view: &View) -> Option<Action> {
+        MainWindow::pointer_up(self, p.x, p.y)
+    }
+
+    fn render(&self, skin: &Skin, view: &View, canvas: &mut Bitmap) {
+        MainWindow::render(self, skin, view, canvas);
     }
 }
 

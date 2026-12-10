@@ -1,30 +1,46 @@
-//! The native window: winit event loop, softbuffer surface and input mapping.
+//! The native windows: winit event loop, softbuffer surfaces, input mapping, docking and
+//! popup menus. The window contents come from the [`Pane`] models.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use ampli_skin::{Bitmap, Skin};
+use ampli_skin::{Bitmap, Rect, Skin};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
-use crate::main_window::{Action, MainWindow, View};
+use crate::dock;
+use crate::eq_window::EqWindow;
+use crate::main_window::MainWindow;
+use crate::menu::{Menu, MenuItem};
+use crate::playlist_window::PlaylistWindow;
+use crate::view::{Action, Key, MenuKind, Pane, Pointer, View};
 
+/// Time between frames when nothing else happens.
 const FRAME: Duration = Duration::from_millis(33);
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// The application behind the UI.
 pub trait Controller {
     /// Current state to display. Called once per frame; a good place to poll the player.
     fn view(&mut self) -> View;
-    /// A user action that isn't purely about the window.
+    /// A user action that isn't about the windows themselves.
     fn handle(&mut self, action: Action);
-    /// Audio files or playlists dropped on the window.
+    /// Files, folders or playlists dropped on the main window: replace the playlist and play.
     fn open(&mut self, paths: Vec<PathBuf>);
+    /// Files dropped on the playlist window: append.
+    fn enqueue(&mut self, paths: Vec<PathBuf>);
+    /// Items of an application menu (all but [`MenuKind::Options`], which the UI builds).
+    fn menu(&mut self, kind: MenuKind) -> Vec<MenuItem>;
+    /// Asks the user for a skin file.
+    fn choose_skin(&mut self) -> Option<PathBuf> {
+        None
+    }
     /// Something worth telling the user, e.g. a skin that failed to load.
     fn notify(&mut self, message: String) {
         eprintln!("{message}");
@@ -37,183 +53,116 @@ pub enum UiError {
     EventLoop(#[from] winit::error::EventLoopError),
 }
 
-/// Opens the main window and runs until it is closed.
-pub fn run<C: Controller>(controller: C, skin: Skin) -> Result<(), UiError> {
+/// Window placement and state that persists between runs. Positions are in physical
+/// screen pixels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layout {
+    pub main_position: Option<(i32, i32)>,
+    pub equalizer_position: Option<(i32, i32)>,
+    pub playlist_position: Option<(i32, i32)>,
+    pub equalizer_open: bool,
+    pub playlist_open: bool,
+    pub main_shade: bool,
+    pub equalizer_shade: bool,
+    pub playlist_shade: bool,
+    pub double_size: bool,
+    /// Playlist size beyond the minimum, in resize steps.
+    pub playlist_size: (i32, i32),
+    /// The skin in use; `None` is the built-in one.
+    pub skin: Option<PathBuf>,
+}
+
+/// Opens the windows and runs until the main window is closed. `layout` is updated with
+/// the final window placement.
+pub fn run<C: Controller>(
+    controller: &mut C,
+    skin: Skin,
+    layout: &mut Layout,
+) -> Result<(), UiError> {
     let event_loop = EventLoop::new()?;
+    let mut main = MainWindow::new();
+    main.shade = layout.main_shade;
+    main.double_size = layout.double_size;
+    let mut eq = EqWindow::new();
+    eq.shade = layout.equalizer_shade;
+    let mut pl = PlaylistWindow::new();
+    pl.shade = layout.playlist_shade;
+    (pl.width_steps, pl.height_steps) = layout.playlist_size;
     let mut app = App {
         controller,
         skin,
-        main: MainWindow::new(),
-        window: None,
-        canvas: Bitmap::new(1, 1, 0),
-        cursor: PhysicalPosition::new(0.0, 0.0),
+        layout,
+        main,
+        eq,
+        pl,
+        hosts: [None, None, None],
+        open: [true, false, false],
+        popup: None,
+        cursor: [PhysicalPosition::new(0.0, 0.0); 3],
         modifiers: ModifiersState::empty(),
         dropped: Vec::new(),
         last_frame: Instant::now(),
-        last_view: View::default(),
+        next_frame: Instant::now(),
+        view: View::default(),
+        drag: None,
+        last_click: None,
     };
+    app.open[Kind::Equalizer as usize] = app.layout.equalizer_open;
+    app.open[Kind::Playlist as usize] = app.layout.playlist_open;
     event_loop.run_app(&mut app)?;
     Ok(())
 }
 
-struct Surface {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Main = 0,
+    Equalizer = 1,
+    Playlist = 2,
+}
+
+const KINDS: [Kind; 3] = [Kind::Main, Kind::Equalizer, Kind::Playlist];
+
+/// A native window with its drawing surface.
+struct Host {
     window: Rc<Window>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
-}
-
-struct App<C> {
-    controller: C,
-    skin: Skin,
-    main: MainWindow,
-    window: Option<Surface>,
     canvas: Bitmap,
-    cursor: PhysicalPosition<f64>,
-    modifiers: ModifiersState,
-    dropped: Vec<PathBuf>,
-    last_frame: Instant,
-    last_view: View,
 }
 
-impl<C: Controller> App<C> {
-    /// Physical pixels per skin pixel.
-    fn scale(&self) -> i32 {
-        let dpi = self
-            .window
-            .as_ref()
-            .map_or(1.0, |w| w.window.scale_factor());
-        let base = (dpi.round() as i32).max(1);
-        if self.main.double_size {
-            base * 2
-        } else {
-            base
-        }
-    }
-
-    fn physical_size(&self) -> PhysicalSize<u32> {
-        let (w, h) = self.main.size();
-        let s = self.scale();
-        PhysicalSize::new((w * s) as u32, (h * s) as u32)
-    }
-
-    fn resize_window(&mut self) {
-        let size = self.physical_size();
-        if let Some(w) = &self.window {
-            let _ = w.window.request_inner_size(size);
-        }
-    }
-
-    /// Cursor position in skin pixels.
-    fn skin_cursor(&self) -> (i32, i32) {
-        let s = f64::from(self.scale());
-        (
-            (self.cursor.x / s).floor() as i32,
-            (self.cursor.y / s).floor() as i32,
-        )
-    }
-
-    fn apply(&mut self, action: Action, event_loop: &ActiveEventLoop) {
-        let window = self.window.as_ref().map(|w| Rc::clone(&w.window));
-        match action {
-            Action::Close => event_loop.exit(),
-            Action::Minimize => {
-                if let Some(w) = window {
-                    w.set_minimized(true);
-                }
-            }
-            Action::ToggleShade => {
-                self.main.shade = !self.main.shade;
-                self.resize_window();
-            }
-            Action::ToggleDoubleSize => {
-                self.main.double_size = !self.main.double_size;
-                self.resize_window();
-            }
-            Action::DragWindow => {
-                if let Some(w) = window {
-                    let _ = w.drag_window();
-                }
-            }
-            other => self.controller.handle(other),
-        }
-    }
-
-    fn key_action(&self, key: &Key) -> Option<Action> {
-        let ctrl = self.modifiers.control_key();
-        Some(match key {
-            Key::Character(c) => match (c.to_ascii_lowercase().as_str(), ctrl) {
-                ("z", false) => Action::Previous,
-                ("x", false) => Action::Play,
-                ("c", false) => Action::Pause,
-                ("v", false) => Action::Stop,
-                ("b", false) => Action::Next,
-                ("l", false) => Action::Eject,
-                ("s", false) => Action::ToggleShuffle,
-                ("r", false) => Action::ToggleRepeat,
-                ("d", true) => Action::ToggleDoubleSize,
-                ("w", true) => Action::ToggleShade,
-                _ => return None,
-            },
-            Key::Named(NamedKey::ArrowLeft) => Action::SeekBy(-5.0),
-            Key::Named(NamedKey::ArrowRight) => Action::SeekBy(5.0),
-            Key::Named(NamedKey::ArrowUp) => Action::VolumeBy(0.02),
-            Key::Named(NamedKey::ArrowDown) => Action::VolumeBy(-0.02),
-            _ => return None,
+impl Host {
+    fn new(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Self, String> {
+        let window = Rc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|e| e.to_string())?,
+        );
+        let surface = softbuffer::Context::new(Rc::clone(&window))
+            .and_then(|context| softbuffer::Surface::new(&context, Rc::clone(&window)))
+            .map_err(|e| e.to_string())?;
+        Ok(Host {
+            window,
+            surface,
+            canvas: Bitmap::new(1, 1, 0),
         })
     }
 
-    fn handle_dropped(&mut self) {
-        let dropped = std::mem::take(&mut self.dropped);
-        let (skins, media): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("wsz") || e.eq_ignore_ascii_case("zip"))
-        });
-        if let Some(path) = skins.last() {
-            match Skin::load(path) {
-                Ok(skin) => {
-                    for warning in skin.warnings() {
-                        self.controller
-                            .notify(format!("skin {}: {warning}", skin.name()));
-                    }
-                    self.skin = skin;
-                }
-                Err(e) => self
-                    .controller
-                    .notify(format!("cannot load skin {}: {e}", path.display())),
-            }
-        }
-        if !media.is_empty() {
-            self.controller.open(media);
-        }
+    fn position(&self) -> Option<PhysicalPosition<i32>> {
+        self.window.outer_position().ok()
     }
 
-    fn redraw(&mut self) {
-        let now = Instant::now();
-        self.main.tick(now - self.last_frame);
-        self.last_frame = now;
-        self.last_view = self.controller.view();
-
-        let (w, h) = self.main.size();
-        if self.canvas.width() != w || self.canvas.height() != h {
-            self.canvas = Bitmap::new(w, h, 0);
-        }
-        self.main
-            .render(&self.skin, &self.last_view, &mut self.canvas);
-
-        let scale = self.scale();
-        let Some(target) = &mut self.window else {
-            return;
-        };
+    /// Scales the canvas onto the window surface.
+    fn present(&mut self, scale: i32) {
+        let (w, h) = (self.canvas.width(), self.canvas.height());
         // Draw at the size the window actually has; it may lag a resize request.
-        let size = target.window.inner_size();
+        let size = self.window.inner_size();
         let (Some(pw), Some(ph)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         else {
             return;
         };
-        if target.surface.resize(pw, ph).is_err() {
+        if self.surface.resize(pw, ph).is_err() {
             return;
         }
-        let Ok(mut buffer) = target.surface.buffer_mut() else {
+        let Ok(mut buffer) = self.surface.buffer_mut() else {
             return;
         };
         let needed = (w * scale * h * scale) as usize;
@@ -221,7 +170,6 @@ impl<C: Controller> App<C> {
             self.canvas.scale_into(scale, &mut buffer[..needed]);
             buffer[needed..].fill(0);
         } else {
-            // Mid-resize: draw what fits, row by row.
             let mut scaled = vec![0u32; needed];
             self.canvas.scale_into(scale, &mut scaled);
             let (sw, bw) = ((w * scale) as usize, size.width as usize);
@@ -239,53 +187,742 @@ impl<C: Controller> App<C> {
     }
 }
 
-impl<C: Controller> ApplicationHandler for App<C> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
+struct Popup {
+    host: Host,
+    menu: Menu,
+    /// The window the menu was opened from; window actions apply to it.
+    source: Kind,
+    cursor: PhysicalPosition<f64>,
+}
+
+/// A window move or resize in progress.
+struct Drag {
+    kind: Kind,
+    resize: bool,
+    /// Screen position of the pointer when the drag started.
+    grab: PhysicalPosition<f64>,
+    /// Windows that move, with their starting positions.
+    start: Vec<(Kind, PhysicalPosition<i32>)>,
+    start_size: (i32, i32),
+}
+
+struct App<'a, C> {
+    controller: &'a mut C,
+    skin: Skin,
+    layout: &'a mut Layout,
+    main: MainWindow,
+    eq: EqWindow,
+    pl: PlaylistWindow,
+    hosts: [Option<Host>; 3],
+    /// Which windows are shown.
+    open: [bool; 3],
+    popup: Option<Popup>,
+    cursor: [PhysicalPosition<f64>; 3],
+    modifiers: ModifiersState,
+    dropped: Vec<(Kind, PathBuf)>,
+    last_frame: Instant,
+    next_frame: Instant,
+    view: View,
+    drag: Option<Drag>,
+    /// Where and when the last press was, for double clicks.
+    last_click: Option<(Kind, Instant, (i32, i32))>,
+}
+
+impl<C: Controller> App<'_, C> {
+    fn pane(&self, kind: Kind) -> &dyn Pane {
+        match kind {
+            Kind::Main => &self.main,
+            Kind::Equalizer => &self.eq,
+            Kind::Playlist => &self.pl,
         }
-        let attributes = Window::default_attributes()
-            .with_title("ampli")
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_inner_size(self.physical_size());
-        let window = match event_loop.create_window(attributes) {
-            Ok(w) => Rc::new(w),
-            Err(e) => {
-                self.controller.notify(format!("cannot create window: {e}"));
-                event_loop.exit();
-                return;
-            }
+    }
+
+    fn pane_mut(&mut self, kind: Kind) -> &mut dyn Pane {
+        match kind {
+            Kind::Main => &mut self.main,
+            Kind::Equalizer => &mut self.eq,
+            Kind::Playlist => &mut self.pl,
+        }
+    }
+
+    fn host(&self, kind: Kind) -> Option<&Host> {
+        self.hosts[kind as usize].as_ref()
+    }
+
+    fn kind_of(&self, id: WindowId) -> Option<Kind> {
+        KINDS
+            .into_iter()
+            .find(|&k| self.host(k).is_some_and(|h| h.window.id() == id))
+    }
+
+    /// Physical pixels per skin pixel.
+    fn scale(&self) -> i32 {
+        let dpi = self
+            .host(Kind::Main)
+            .map_or(1.0, |h| h.window.scale_factor());
+        let base = (dpi.round() as i32).max(1);
+        if self.main.double_size {
+            base * 2
+        } else {
+            base
+        }
+    }
+
+    fn physical_size(&self, kind: Kind) -> PhysicalSize<u32> {
+        let (w, h) = self.pane(kind).size();
+        let s = self.scale();
+        PhysicalSize::new((w * s) as u32, (h * s) as u32)
+    }
+
+    fn resize_window(&self, kind: Kind) {
+        if let Some(h) = self.host(kind) {
+            let _ = h.window.request_inner_size(self.physical_size(kind));
+        }
+    }
+
+    /// Screen rectangle of a window as it should be (pane size, not a lagging window size).
+    fn rect(&self, kind: Kind) -> Option<Rect> {
+        let pos = self.host(kind)?.position()?;
+        let size = self.physical_size(kind);
+        Some(Rect::new(
+            pos.x,
+            pos.y,
+            size.width as i32,
+            size.height as i32,
+        ))
+    }
+
+    /// Rectangles of the shown windows.
+    fn shown_rects(&self) -> Vec<(Kind, Rect)> {
+        KINDS
+            .into_iter()
+            .filter(|&k| self.open[k as usize])
+            .filter_map(|k| Some((k, self.rect(k)?)))
+            .collect()
+    }
+
+    /// Shown windows docked (directly or through others) to `kind`, excluding it.
+    fn docked_to(&self, kind: Kind) -> Vec<(Kind, Rect)> {
+        let rects = self.shown_rects();
+        let Some(root) = rects.iter().position(|&(k, _)| k == kind) else {
+            return Vec::new();
         };
-        let surface = softbuffer::Context::new(Rc::clone(&window))
-            .and_then(|context| softbuffer::Surface::new(&context, Rc::clone(&window)));
-        match surface {
-            Ok(surface) => {
-                self.window = Some(Surface { window, surface });
-                // The DPI scale is only known now.
-                self.resize_window();
-            }
-            Err(e) => {
-                self.controller
-                    .notify(format!("cannot create drawing surface: {e}"));
-                event_loop.exit();
+        let plain: Vec<Rect> = rects.iter().map(|&(_, r)| r).collect();
+        dock::docked_group(&plain, root)
+            .into_iter()
+            .filter(|&i| i != root)
+            .map(|i| rects[i])
+            .collect()
+    }
+
+    fn move_window(&self, kind: Kind, x: i32, y: i32) {
+        if let Some(h) = self.host(kind) {
+            h.window.set_outer_position(PhysicalPosition::new(x, y));
+        }
+    }
+
+    fn screen_cursor(&self, kind: Kind) -> Option<PhysicalPosition<f64>> {
+        let pos = self.host(kind)?.position()?;
+        let c = self.cursor[kind as usize];
+        Some(PhysicalPosition::new(
+            f64::from(pos.x) + c.x,
+            f64::from(pos.y) + c.y,
+        ))
+    }
+
+    /// Cursor position in skin pixels.
+    fn skin_cursor(&self, kind: Kind) -> (i32, i32) {
+        let s = f64::from(self.scale());
+        let c = self.cursor[kind as usize];
+        ((c.x / s).floor() as i32, (c.y / s).floor() as i32)
+    }
+
+    fn pointer(&self, kind: Kind, clicks: u8) -> Pointer {
+        let (x, y) = self.skin_cursor(kind);
+        Pointer {
+            x,
+            y,
+            clicks,
+            ctrl: self.modifiers.control_key(),
+            shift: self.modifiers.shift_key(),
+        }
+    }
+
+    /// Changes a window's size while keeping windows docked below it attached.
+    fn resize_keeping_dock(&mut self, kind: Kind, change: impl FnOnce(&mut Self)) {
+        let before = self.rect(kind);
+        let docked = self.docked_to(kind);
+        change(self);
+        self.resize_window(kind);
+        let (Some(before), Some(after)) = (before, self.rect(kind)) else {
+            return;
+        };
+        let dy = after.h - before.h;
+        for (k, r) in docked {
+            if dy != 0 && r.y >= before.y + before.h {
+                self.move_window(k, r.x, r.y + dy);
             }
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn toggle_shade(&mut self, kind: Kind) {
+        self.resize_keeping_dock(kind, |app| match kind {
+            Kind::Main => app.main.shade = !app.main.shade,
+            Kind::Equalizer => app.eq.shade = !app.eq.shade,
+            Kind::Playlist => app.pl.shade = !app.pl.shade,
+        });
+    }
+
+    fn toggle_double_size(&mut self) {
+        let old = self.scale();
+        let main_rect = self.rect(Kind::Main);
+        let docked = self.docked_to(Kind::Main);
+        self.main.double_size = !self.main.double_size;
+        let new = self.scale();
+        for kind in KINDS {
+            self.resize_window(kind);
+        }
+        // Docked windows keep their place relative to the main window.
+        if let Some(m) = main_rect {
+            for (k, r) in docked {
+                let x = m.x + (r.x - m.x) * new / old;
+                let y = m.y + (r.y - m.y) * new / old;
+                self.move_window(k, x, y);
+            }
+        }
+    }
+
+    fn set_open(&mut self, kind: Kind, open: bool) {
+        self.open[kind as usize] = open;
+        if let Some(h) = self.host(kind) {
+            h.window.set_visible(open);
+            if open {
+                h.window.focus_window();
+            }
+        }
+    }
+
+    fn start_drag(&mut self, kind: Kind, resize: bool) {
+        let (Some(grab), Some(pos)) = (
+            self.screen_cursor(kind),
+            self.host(kind).and_then(Host::position),
+        ) else {
+            // No window positions on this platform (e.g. Wayland): let the system move it.
+            if !resize && let Some(h) = self.host(kind) {
+                let _ = h.window.drag_window();
+            }
+            return;
+        };
+        let mut start = vec![(kind, pos)];
+        if kind == Kind::Main && !resize {
+            start.extend(
+                self.docked_to(kind)
+                    .into_iter()
+                    .map(|(k, r)| (k, PhysicalPosition::new(r.x, r.y))),
+            );
+        }
+        self.drag = Some(Drag {
+            kind,
+            resize,
+            grab,
+            start,
+            start_size: (self.pl.width(), self.pl.height()),
+        });
+    }
+
+    fn continue_drag(&mut self, kind: Kind) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        if drag.kind != kind {
+            return;
+        }
+        let Some(now) = self.screen_cursor(kind) else {
+            return;
+        };
+        let (dx, dy) = ((now.x - drag.grab.x) as i32, (now.y - drag.grab.y) as i32);
+        if drag.resize {
+            let s = self.scale();
+            let (w, h) = drag.start_size;
+            let before = (self.pl.width_steps, self.pl.height_steps);
+            self.pl.resize_to(w + dx / s, h + dy / s);
+            if before != (self.pl.width_steps, self.pl.height_steps) {
+                self.resize_window(Kind::Playlist);
+            }
+            return;
+        }
+        let moving: Vec<Kind> = drag.start.iter().map(|&(k, _)| k).collect();
+        let proposed: Vec<(Kind, Rect)> = drag
+            .start
+            .iter()
+            .map(|&(k, p)| {
+                let size = self.physical_size(k);
+                (
+                    k,
+                    Rect::new(p.x + dx, p.y + dy, size.width as i32, size.height as i32),
+                )
+            })
+            .collect();
+        let others: Vec<Rect> = self
+            .shown_rects()
+            .into_iter()
+            .filter(|(k, _)| !moving.contains(k))
+            .map(|(_, r)| r)
+            .collect();
+        let screen = self
+            .host(kind)
+            .and_then(|h| h.window.current_monitor())
+            .map(|m| {
+                let (p, s) = (m.position(), m.size());
+                Rect::new(p.x, p.y, s.width as i32, s.height as i32)
+            });
+        let rects: Vec<Rect> = proposed.iter().map(|&(_, r)| r).collect();
+        let distance = dock::SNAP_DISTANCE * self.scale();
+        let (sx, sy) = dock::snap(&rects, &others, screen, distance);
+        for (k, r) in proposed {
+            self.move_window(k, r.x + sx, r.y + sy);
+        }
+    }
+
+    fn options_menu(&self) -> Vec<MenuItem> {
+        let open = |k: Kind| self.open[k as usize];
+        vec![
+            MenuItem::checked("Equalizer", Action::ToggleEqualizer, open(Kind::Equalizer)),
+            MenuItem::checked(
+                "Playlist editor",
+                Action::TogglePlaylist,
+                open(Kind::Playlist),
+            ),
+            MenuItem::Separator,
+            MenuItem::checked(
+                "Double size",
+                Action::ToggleDoubleSize,
+                self.main.double_size,
+            ),
+            MenuItem::checked("Repeat", Action::ToggleRepeat, self.view.repeat),
+            MenuItem::checked("Shuffle", Action::ToggleShuffle, self.view.shuffle),
+            MenuItem::Separator,
+            MenuItem::new("Load skin...", Action::LoadSkin),
+            MenuItem::checked(
+                "Built-in skin",
+                Action::BuiltinSkin,
+                self.layout.skin.is_none(),
+            ),
+            MenuItem::Separator,
+            MenuItem::new("Exit", Action::Close),
+        ]
+    }
+
+    fn open_menu(&mut self, kind: MenuRequest, event_loop: &ActiveEventLoop) {
+        let MenuRequest(menu_kind, source) = kind;
+        let items = match menu_kind {
+            MenuKind::Options => self.options_menu(),
+            other => self.controller.menu(other),
+        };
+        if items.is_empty() {
+            return;
+        }
+        let menu = Menu::new(items);
+        let Some(at) = self.screen_cursor(source) else {
+            return;
+        };
+        let s = self.scale();
+        let (w, h) = menu.size();
+        let size = PhysicalSize::new((w * s) as u32, (h * s) as u32);
+        // Keep it on the screen.
+        let mut x = at.x as i32;
+        let mut y = at.y as i32;
+        if let Some(m) = self.host(source).and_then(|h| h.window.current_monitor()) {
+            let (mp, ms) = (m.position(), m.size());
+            x = x.min(mp.x + ms.width as i32 - size.width as i32).max(mp.x);
+            y = y
+                .min(mp.y + ms.height as i32 - size.height as i32)
+                .max(mp.y);
+        }
+        let attributes = self
+            .child_attributes(source)
+            .with_title("ampli menu")
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_position(PhysicalPosition::new(x, y))
+            .with_inner_size(size);
+        match Host::new(event_loop, attributes) {
+            Ok(host) => {
+                host.window.focus_window();
+                self.popup = Some(Popup {
+                    host,
+                    menu,
+                    source,
+                    cursor: PhysicalPosition::new(-1.0, -1.0),
+                });
+            }
+            Err(e) => self.controller.notify(format!("cannot open menu: {e}")),
+        }
+    }
+
+    /// Attributes for windows that belong to the main window (no taskbar entry of their
+    /// own; minimized and kept above with it on Windows).
+    fn child_attributes(&self, _owner: Kind) -> WindowAttributes {
+        let attributes = Window::default_attributes()
+            .with_decorations(false)
+            .with_resizable(false);
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let hwnd = self
+                .host(Kind::Main)
+                .and_then(|h| h.window.window_handle().ok())
+                .and_then(|handle| match handle.as_raw() {
+                    RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                    _ => None,
+                });
+            if let Some(hwnd) = hwnd {
+                return attributes.with_owner_window(hwnd);
+            }
+            attributes.with_skip_taskbar(true)
+        }
+        #[cfg(not(windows))]
+        attributes
+    }
+
+    fn load_skin(&mut self, path: PathBuf) {
+        match Skin::load(&path) {
+            Ok(skin) => {
+                for warning in skin.warnings() {
+                    self.controller
+                        .notify(format!("skin {}: {warning}", skin.name()));
+                }
+                self.skin = skin;
+                self.layout.skin = Some(path);
+            }
+            Err(e) => self
+                .controller
+                .notify(format!("cannot load skin {}: {e}", path.display())),
+        }
+    }
+
+    fn apply(&mut self, action: Action, source: Kind, event_loop: &ActiveEventLoop) {
+        match action {
+            Action::Close => event_loop.exit(),
+            Action::Minimize => {
+                if let Some(h) = self.host(Kind::Main) {
+                    h.window.set_minimized(true);
+                }
+            }
+            Action::ToggleShade => self.toggle_shade(source),
+            Action::ToggleDoubleSize => self.toggle_double_size(),
+            Action::ToggleEqualizer => {
+                let open = !self.open[Kind::Equalizer as usize];
+                self.set_open(Kind::Equalizer, open);
+            }
+            Action::TogglePlaylist => {
+                let open = !self.open[Kind::Playlist as usize];
+                self.set_open(Kind::Playlist, open);
+            }
+            Action::DragWindow => self.start_drag(source, false),
+            Action::ResizeWindow => self.start_drag(source, true),
+            Action::OpenMenu(kind) => self.open_menu(MenuRequest(kind, source), event_loop),
+            Action::LoadSkin => {
+                if let Some(path) = self.controller.choose_skin() {
+                    self.load_skin(path);
+                }
+            }
+            Action::BuiltinSkin => {
+                self.skin = Skin::builtin();
+                self.layout.skin = None;
+            }
+            other => self.controller.handle(other),
+        }
+        self.request_redraw();
+    }
+
+    fn key_action(&mut self, key: &WinitKey, focused: Kind) -> Option<Action> {
+        let ctrl = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        let shift = self.modifiers.shift_key();
+        // Keys the focused window handles itself.
+        let pane_key = match key {
+            WinitKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
+            WinitKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+            WinitKey::Named(NamedKey::PageUp) => Some(Key::PageUp),
+            WinitKey::Named(NamedKey::PageDown) => Some(Key::PageDown),
+            WinitKey::Named(NamedKey::Home) => Some(Key::Home),
+            WinitKey::Named(NamedKey::End) => Some(Key::End),
+            WinitKey::Named(NamedKey::Enter) => Some(Key::Enter),
+            WinitKey::Named(NamedKey::Delete) => Some(Key::Delete),
+            WinitKey::Character(c) if ctrl && c.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
+            _ => None,
+        };
+        if let Some(k) = pane_key {
+            let view = self.view.clone();
+            if let Some(result) = self.pane_mut(focused).key(k, shift, &view) {
+                return result;
+            }
+        }
+        Some(match key {
+            WinitKey::Character(c) => match (c.to_ascii_lowercase().as_str(), ctrl, alt) {
+                ("z", false, false) => Action::Previous,
+                ("x", false, false) => Action::Play,
+                ("c", false, false) => Action::Pause,
+                ("v", false, false) => Action::Stop,
+                ("b", false, false) => Action::Next,
+                ("l", false, false) => Action::Eject,
+                ("s", false, false) => Action::ToggleShuffle,
+                ("r", false, false) => Action::ToggleRepeat,
+                ("g", false, true) => Action::ToggleEqualizer,
+                ("e", false, true) => Action::TogglePlaylist,
+                ("d", true, false) => Action::ToggleDoubleSize,
+                ("w", true, false) => Action::ToggleShade,
+                _ => return None,
+            },
+            WinitKey::Named(NamedKey::ArrowLeft) => Action::SeekBy(-5.0),
+            WinitKey::Named(NamedKey::ArrowRight) => Action::SeekBy(5.0),
+            WinitKey::Named(NamedKey::ArrowUp) => Action::VolumeBy(0.02),
+            WinitKey::Named(NamedKey::ArrowDown) => Action::VolumeBy(-0.02),
+            // Media keys, while an ampli window has the focus.
+            WinitKey::Named(NamedKey::MediaPlayPause) => {
+                if self.view.transport == crate::Transport::Stopped {
+                    Action::Play
+                } else {
+                    Action::Pause
+                }
+            }
+            WinitKey::Named(NamedKey::MediaPlay) => Action::Play,
+            WinitKey::Named(NamedKey::MediaPause) => Action::Pause,
+            WinitKey::Named(NamedKey::MediaStop) => Action::Stop,
+            WinitKey::Named(NamedKey::MediaTrackNext) => Action::Next,
+            WinitKey::Named(NamedKey::MediaTrackPrevious) => Action::Previous,
+            _ => return None,
+        })
+    }
+
+    fn handle_dropped(&mut self) {
+        let dropped = std::mem::take(&mut self.dropped);
+        let is_skin = |p: &PathBuf| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("wsz") || e.eq_ignore_ascii_case("zip"))
+        };
+        if let Some((_, path)) = dropped.iter().rev().find(|(_, p)| is_skin(p)) {
+            self.load_skin(path.clone());
+        }
+        let (to_playlist, to_main): (Vec<_>, Vec<_>) = dropped
+            .into_iter()
+            .filter(|(_, p)| !is_skin(p))
+            .partition(|(k, _)| *k == Kind::Playlist);
+        if !to_main.is_empty() {
+            self.controller
+                .open(to_main.into_iter().map(|(_, p)| p).collect());
+        }
+        if !to_playlist.is_empty() {
+            self.controller
+                .enqueue(to_playlist.into_iter().map(|(_, p)| p).collect());
+        }
+    }
+
+    fn request_redraw(&self) {
+        for host in KINDS
+            .into_iter()
+            .filter(|&k| self.open[k as usize])
+            .filter_map(|k| self.host(k))
+        {
+            host.window.request_redraw();
+        }
+        if let Some(popup) = &self.popup {
+            popup.host.window.request_redraw();
+        }
+    }
+
+    fn redraw(&mut self, kind: Kind) {
+        self.main.equalizer_open = self.open[Kind::Equalizer as usize];
+        self.main.playlist_open = self.open[Kind::Playlist as usize];
+        let scale = self.scale();
+        let (w, h) = self.pane(kind).size();
+        let Some(mut host) = self.hosts[kind as usize].take() else {
+            return;
+        };
+        if host.canvas.width() != w || host.canvas.height() != h {
+            host.canvas = Bitmap::new(w, h, 0);
+        }
+        self.pane(kind)
+            .render(&self.skin, &self.view, &mut host.canvas);
+        host.present(scale);
+        self.hosts[kind as usize] = Some(host);
+    }
+
+    fn redraw_popup(&mut self) {
+        let scale = self.scale();
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        let (w, h) = popup.menu.size();
+        if popup.host.canvas.width() != w || popup.host.canvas.height() != h {
+            popup.host.canvas = Bitmap::new(w, h, 0);
+        }
+        popup.menu.render(&self.skin, &mut popup.host.canvas);
+        popup.host.present(scale);
+    }
+
+    fn popup_event(&mut self, event: WindowEvent, event_loop: &ActiveEventLoop) {
+        let scale = f64::from(self.scale());
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::RedrawRequested => self.redraw(),
-            WindowEvent::ScaleFactorChanged { .. } => self.resize_window(),
-            WindowEvent::Focused(focused) => self.main.focused = focused,
+            WindowEvent::RedrawRequested => self.redraw_popup(),
+            WindowEvent::Focused(false) | WindowEvent::CloseRequested => self.popup = None,
+            WindowEvent::KeyboardInput { event, .. }
+                if event.logical_key == WinitKey::Named(NamedKey::Escape) =>
+            {
+                self.popup = None;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                popup.cursor = position;
+                popup
+                    .menu
+                    .hover((position.x / scale) as i32, (position.y / scale) as i32);
+                popup.host.window.request_redraw();
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = (
+                    (popup.cursor.x / scale) as i32,
+                    (popup.cursor.y / scale) as i32,
+                );
+                if let Some(action) = popup.menu.choose(x, y) {
+                    let source = popup.source;
+                    self.popup = None;
+                    self.apply(action, source, event_loop);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let main_attributes = Window::default_attributes()
+            .with_title("ampli")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_inner_size(self.physical_size(Kind::Main));
+        let main_attributes = match self.layout.main_position {
+            Some((x, y)) => main_attributes.with_position(PhysicalPosition::new(x, y)),
+            None => main_attributes,
+        };
+        self.hosts[0] = Some(Host::new(event_loop, main_attributes)?);
+        // The DPI scale is only known now.
+        self.resize_window(Kind::Main);
+        let main_pos = self
+            .host(Kind::Main)
+            .and_then(Host::position)
+            .unwrap_or(PhysicalPosition::new(100, 100));
+        let main_h = self.physical_size(Kind::Main).height as i32;
+        let eq_h = self.physical_size(Kind::Equalizer).height as i32;
+        for (kind, saved, default_y, title) in [
+            (
+                Kind::Equalizer,
+                self.layout.equalizer_position,
+                main_pos.y + main_h,
+                "ampli equalizer",
+            ),
+            (
+                Kind::Playlist,
+                self.layout.playlist_position,
+                main_pos.y + main_h + eq_h,
+                "ampli playlist",
+            ),
+        ] {
+            let (x, y) = saved.unwrap_or((main_pos.x, default_y));
+            let attributes = self
+                .child_attributes(Kind::Main)
+                .with_title(title)
+                .with_visible(self.open[kind as usize])
+                .with_position(PhysicalPosition::new(x, y))
+                .with_inner_size(self.physical_size(kind));
+            self.hosts[kind as usize] = Some(Host::new(event_loop, attributes)?);
+        }
+        Ok(())
+    }
+
+    fn save_layout(&mut self) {
+        let position = |k: Kind| self.host(k).and_then(Host::position).map(|p| (p.x, p.y));
+        let (main, eq, pl) = (
+            position(Kind::Main),
+            position(Kind::Equalizer),
+            position(Kind::Playlist),
+        );
+        let layout = &mut *self.layout;
+        layout.main_position = main.or(layout.main_position);
+        layout.equalizer_position = eq.or(layout.equalizer_position);
+        layout.playlist_position = pl.or(layout.playlist_position);
+        layout.equalizer_open = self.open[Kind::Equalizer as usize];
+        layout.playlist_open = self.open[Kind::Playlist as usize];
+        layout.main_shade = self.main.shade;
+        layout.equalizer_shade = self.eq.shade;
+        layout.playlist_shade = self.pl.shade;
+        layout.double_size = self.main.double_size;
+        layout.playlist_size = (self.pl.width_steps, self.pl.height_steps);
+    }
+}
+
+/// A menu to open and the window it was opened from.
+struct MenuRequest(MenuKind, Kind);
+
+impl<C: Controller> ApplicationHandler for App<'_, C> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.hosts[0].is_some() {
+            return;
+        }
+        if let Err(e) = self.create_windows(event_loop) {
+            self.controller.notify(format!("cannot create window: {e}"));
+            event_loop.exit();
+            return;
+        }
+        self.view = self.controller.view();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.host.window.id() == id)
+        {
+            self.popup_event(event, event_loop);
+            return;
+        }
+        let Some(kind) = self.kind_of(id) else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => match kind {
+                Kind::Main => event_loop.exit(),
+                other => self.set_open(other, false),
+            },
+            WindowEvent::RedrawRequested => self.redraw(kind),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                for k in KINDS {
+                    self.resize_window(k);
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                self.pane_mut(kind).set_focused(focused);
+                self.request_redraw();
+            }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = position;
-                let (x, y) = self.skin_cursor();
-                let view = self.last_view.clone();
-                if let Some(action) = self.main.pointer_move(x, y, &view) {
-                    self.apply(action, event_loop);
+                self.cursor[kind as usize] = position;
+                if self.drag.is_some() {
+                    self.continue_drag(kind);
+                    return;
+                }
+                let (pointer, view) = (self.pointer(kind, 1), self.view.clone());
+                if let Some(action) = self.pane_mut(kind).pointer_move(pointer, &view) {
+                    self.apply(action, kind, event_loop);
+                } else {
+                    self.request_redraw();
                 }
             }
             WindowEvent::MouseInput {
@@ -293,29 +930,65 @@ impl<C: Controller> ApplicationHandler for App<C> {
                 button: MouseButton::Left,
                 ..
             } => {
-                let (x, y) = self.skin_cursor();
-                let view = self.last_view.clone();
+                let view = self.view.clone();
                 let action = match state {
-                    ElementState::Pressed => self.main.pointer_down(x, y, &view),
-                    ElementState::Released => self.main.pointer_up(x, y),
+                    ElementState::Pressed => {
+                        self.popup = None;
+                        let now = Instant::now();
+                        let at = self.skin_cursor(kind);
+                        let clicks = match self.last_click {
+                            Some((k, t, (x, y)))
+                                if k == kind
+                                    && now - t < DOUBLE_CLICK
+                                    && (x - at.0).abs() <= 3
+                                    && (y - at.1).abs() <= 3 =>
+                            {
+                                self.last_click = None;
+                                2
+                            }
+                            _ => {
+                                self.last_click = Some((kind, now, at));
+                                1
+                            }
+                        };
+                        let pointer = self.pointer(kind, clicks);
+                        self.pane_mut(kind).pointer_down(pointer, &view)
+                    }
+                    ElementState::Released => {
+                        self.drag = None;
+                        let pointer = self.pointer(kind, 1);
+                        self.pane_mut(kind).pointer_up(pointer, &view)
+                    }
                 };
                 if let Some(action) = action {
-                    self.apply(action, event_loop);
+                    self.apply(action, kind, event_loop);
                 }
+                self.request_redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
-                self.controller.handle(Action::VolumeBy(lines * 0.02));
+                let view = self.view.clone();
+                if let Some(action) = self.pane_mut(kind).wheel(lines, &view) {
+                    self.apply(action, kind, event_loop);
+                }
+                self.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if let Some(action) = self.key_action(&event.logical_key) {
-                    self.apply(action, event_loop);
+                if let Some(action) = self.key_action(&event.logical_key, kind) {
+                    // Window keys (shade) apply to the main window, like the classic player.
+                    let target = if action == Action::ToggleShade {
+                        Kind::Main
+                    } else {
+                        kind
+                    };
+                    self.apply(action, target, event_loop);
                 }
+                self.request_redraw();
             }
-            WindowEvent::DroppedFile(path) => self.dropped.push(path),
+            WindowEvent::DroppedFile(path) => self.dropped.push((kind, path)),
             _ => {}
         }
     }
@@ -324,9 +997,21 @@ impl<C: Controller> ApplicationHandler for App<C> {
         if !self.dropped.is_empty() {
             self.handle_dropped();
         }
-        if let Some(w) = &self.window {
-            w.window.request_redraw();
+        let now = Instant::now();
+        if now >= self.next_frame {
+            let dt = now - self.last_frame;
+            self.last_frame = now;
+            for kind in KINDS {
+                self.pane_mut(kind).tick(dt);
+            }
+            self.view = self.controller.view();
+            self.request_redraw();
+            self.next_frame = now + FRAME;
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FRAME));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.save_layout();
     }
 }

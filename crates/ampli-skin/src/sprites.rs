@@ -20,10 +20,13 @@ pub enum Sheet {
     Balance,
     ShufRep,
     Text,
+    EqMain,
+    EqEx,
+    PlEdit,
 }
 
 impl Sheet {
-    pub const ALL: [Sheet; 12] = [
+    pub const ALL: [Sheet; 15] = [
         Sheet::Main,
         Sheet::CButtons,
         Sheet::TitleBar,
@@ -36,6 +39,9 @@ impl Sheet {
         Sheet::Balance,
         Sheet::ShufRep,
         Sheet::Text,
+        Sheet::EqMain,
+        Sheet::EqEx,
+        Sheet::PlEdit,
     ];
 
     /// File name inside a skin, lowercase. Matching is case-insensitive.
@@ -53,6 +59,9 @@ impl Sheet {
             Sheet::Balance => "balance.bmp",
             Sheet::ShufRep => "shufrep.bmp",
             Sheet::Text => "text.bmp",
+            Sheet::EqMain => "eqmain.bmp",
+            Sheet::EqEx => "eq_ex.bmp",
+            Sheet::PlEdit => "pledit.bmp",
         }
     }
 
@@ -222,6 +231,106 @@ pub const PLAYLIST_BUTTON: ToggleSprites = ToggleSprites {
     off: button(Sheet::ShufRep, 23, 61, 23, 12, 69, 61),
     on: button(Sheet::ShufRep, 23, 73, 23, 12, 69, 73),
 };
+
+// Equalizer window (EQMAIN.BMP)
+pub const EQ_BACKGROUND: Sprite = sprite(Sheet::EqMain, 0, 0, 275, 116);
+pub const EQ_TITLE_BAR_ACTIVE: Sprite = sprite(Sheet::EqMain, 0, 134, 275, 14);
+pub const EQ_TITLE_BAR_INACTIVE: Sprite = sprite(Sheet::EqMain, 0, 149, 275, 14);
+pub const EQ_CLOSE_BUTTON: ButtonSprites = button(Sheet::EqMain, 0, 116, 9, 9, 0, 125);
+/// Only the pressed look: the normal shade button is part of the title bar.
+pub const EQ_SHADE_PRESSED: Sprite = sprite(Sheet::EqEx, 1, 38, 9, 9);
+pub const EQ_ON_BUTTON: ToggleSprites = ToggleSprites {
+    off: button(Sheet::EqMain, 10, 119, 26, 12, 128, 119),
+    on: button(Sheet::EqMain, 69, 119, 26, 12, 187, 119),
+};
+pub const EQ_AUTO_BUTTON: ToggleSprites = ToggleSprites {
+    off: button(Sheet::EqMain, 36, 119, 32, 12, 154, 119),
+    on: button(Sheet::EqMain, 95, 119, 32, 12, 213, 119),
+};
+pub const EQ_PRESETS_BUTTON: ButtonSprites = button(Sheet::EqMain, 224, 164, 44, 12, 224, 176);
+pub const EQ_SLIDER_THUMB: ButtonSprites = button(Sheet::EqMain, 0, 164, 11, 11, 0, 176);
+pub const EQ_SLIDER_WIDTH: i32 = 14;
+pub const EQ_SLIDER_HEIGHT: i32 = 63;
+pub const EQ_SLIDER_FRAMES: i32 = 28;
+pub const EQ_GRAPH_BACKGROUND: Sprite = sprite(Sheet::EqMain, 0, 294, 113, 19);
+/// One pixel column: the color of the graph line at each of its 19 rows.
+pub const EQ_GRAPH_LINE_COLORS: Sprite = sprite(Sheet::EqMain, 115, 294, 1, 19);
+pub const EQ_PREAMP_LINE: Sprite = sprite(Sheet::EqMain, 0, 314, 113, 1);
+
+/// Slider background frame `0..EQ_SLIDER_FRAMES` (0 = lowest gain): 14 per row, 15x65 cells.
+pub const fn eq_slider_frame(frame: i32) -> Sprite {
+    sprite(
+        Sheet::EqMain,
+        13 + (frame % 14) * 15,
+        164 + (frame / 14) * 65,
+        EQ_SLIDER_WIDTH,
+        EQ_SLIDER_HEIGHT,
+    )
+}
+
+// Equalizer windowshade (EQ_EX.BMP)
+pub const EQ_SHADE_ACTIVE: Sprite = sprite(Sheet::EqEx, 0, 0, 275, 14);
+pub const EQ_SHADE_INACTIVE: Sprite = sprite(Sheet::EqEx, 0, 15, 275, 14);
+pub const EQ_UNSHADE_PRESSED: Sprite = sprite(Sheet::EqEx, 1, 47, 9, 9);
+pub const EQ_SHADE_CLOSE_BUTTON: ButtonSprites = button(Sheet::EqEx, 11, 38, 9, 9, 11, 47);
+/// Volume thumbs for the low, middle and high third of the range.
+pub const EQ_SHADE_VOLUME_THUMBS: [Sprite; 3] = [
+    sprite(Sheet::EqEx, 1, 30, 3, 7),
+    sprite(Sheet::EqEx, 4, 30, 3, 7),
+    sprite(Sheet::EqEx, 7, 30, 3, 7),
+];
+/// Balance thumbs for left, center and right.
+pub const EQ_SHADE_BALANCE_THUMBS: [Sprite; 3] = [
+    sprite(Sheet::EqEx, 11, 30, 3, 7),
+    sprite(Sheet::EqEx, 14, 30, 3, 7),
+    sprite(Sheet::EqEx, 17, 30, 3, 7),
+];
+
+// Playlist editor (PLEDIT.BMP). The window is built from tiles so it can be resized.
+pub const PL_TOP_LEFT: [Sprite; 2] = [
+    sprite(Sheet::PlEdit, 0, 21, 25, 20),
+    sprite(Sheet::PlEdit, 0, 0, 25, 20),
+];
+pub const PL_TOP_TITLE: [Sprite; 2] = [
+    sprite(Sheet::PlEdit, 26, 21, 100, 20),
+    sprite(Sheet::PlEdit, 26, 0, 100, 20),
+];
+pub const PL_TOP_TILE: [Sprite; 2] = [
+    sprite(Sheet::PlEdit, 127, 21, 25, 20),
+    sprite(Sheet::PlEdit, 127, 0, 25, 20),
+];
+pub const PL_TOP_RIGHT: [Sprite; 2] = [
+    sprite(Sheet::PlEdit, 153, 21, 25, 20),
+    sprite(Sheet::PlEdit, 153, 0, 25, 20),
+];
+pub const PL_LEFT_TILE: Sprite = sprite(Sheet::PlEdit, 0, 42, 12, 29);
+pub const PL_RIGHT_TILE: Sprite = sprite(Sheet::PlEdit, 31, 42, 20, 29);
+pub const PL_BOTTOM_TILE: Sprite = sprite(Sheet::PlEdit, 179, 0, 25, 38);
+pub const PL_BOTTOM_LEFT: Sprite = sprite(Sheet::PlEdit, 0, 72, 125, 38);
+pub const PL_BOTTOM_RIGHT: Sprite = sprite(Sheet::PlEdit, 126, 72, 150, 38);
+pub const PL_VISUALIZER: Sprite = sprite(Sheet::PlEdit, 205, 0, 75, 38);
+pub const PL_SHADE_LEFT: Sprite = sprite(Sheet::PlEdit, 72, 42, 25, 14);
+pub const PL_SHADE_TILE: Sprite = sprite(Sheet::PlEdit, 72, 57, 25, 14);
+pub const PL_SHADE_RIGHT: [Sprite; 2] = [
+    sprite(Sheet::PlEdit, 99, 57, 50, 14),
+    sprite(Sheet::PlEdit, 99, 42, 50, 14),
+];
+pub const PL_SCROLL_HANDLE: ButtonSprites = button(Sheet::PlEdit, 52, 53, 8, 18, 61, 53);
+pub const PL_CLOSE_PRESSED: Sprite = sprite(Sheet::PlEdit, 52, 42, 9, 9);
+pub const PL_SHADE_PRESSED: Sprite = sprite(Sheet::PlEdit, 62, 42, 9, 9);
+pub const PL_UNSHADE_PRESSED: Sprite = sprite(Sheet::PlEdit, 150, 42, 9, 9);
+pub const PL_MENU_ITEM_WIDTH: i32 = 22;
+pub const PL_MENU_ITEM_HEIGHT: i32 = 18;
+
+/// A playlist menu item: normal and hovered.
+pub const fn pl_menu_item(x: i32, y: i32) -> ButtonSprites {
+    button(Sheet::PlEdit, x, y, 22, 18, x + 23, y)
+}
+
+/// The bar at the left of an open playlist menu.
+pub const fn pl_menu_bar(x: i32, items: i32) -> Sprite {
+    sprite(Sheet::PlEdit, x, 111, 3, items * 18)
+}
 
 // Bitmap font (TEXT.BMP): 31 columns x 3 rows of 5x6 glyphs.
 pub const GLYPH_WIDTH: i32 = 5;

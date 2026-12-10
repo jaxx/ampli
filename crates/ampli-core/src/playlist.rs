@@ -8,7 +8,7 @@ use std::time::Duration;
 pub struct EntryId(u64);
 
 /// Where a track's audio comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Location {
     File(PathBuf),
     Url(String),
@@ -341,6 +341,77 @@ impl Playlist {
         Some(prev)
     }
 
+    /// Removes every entry whose id is in `ids`. Returns how many were removed.
+    pub fn remove_many(&mut self, ids: &[EntryId]) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|e| !ids.contains(&e.id));
+        if let Some(shuffle) = &mut self.shuffle {
+            shuffle.order.retain(|id| !ids.contains(id));
+        }
+        if self.current.is_some_and(|c| ids.contains(&c)) {
+            self.current = None;
+        }
+        before - self.entries.len()
+    }
+
+    /// Keeps only the entries whose id is in `ids`.
+    pub fn crop(&mut self, ids: &[EntryId]) {
+        let remove: Vec<EntryId> = self
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .filter(|id| !ids.contains(id))
+            .collect();
+        self.remove_many(&remove);
+    }
+
+    /// Sorts the display order by a key (stable). The play order with shuffle is unchanged.
+    pub fn sort_by_key<K: Ord>(&mut self, mut key: impl FnMut(&Track) -> K) {
+        self.entries.sort_by_cached_key(|e| key(&e.track));
+    }
+
+    pub fn reverse(&mut self) {
+        self.entries.reverse();
+    }
+
+    /// Shuffles the display order (not the same as shuffle play).
+    pub fn randomize(&mut self, seed: u64) {
+        let mut rng = SplitMix64(seed);
+        for i in (1..self.entries.len()).rev() {
+            let j = rng.below(i + 1);
+            self.entries.swap(i, j);
+        }
+    }
+
+    /// Moves the entries in `ids` by `delta` places in display order, keeping their relative
+    /// order. The block stops at either end of the list. Returns the distance moved.
+    pub fn move_entries(&mut self, ids: &[EntryId], delta: isize) -> isize {
+        let positions: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| ids.contains(&e.id))
+            .map(|(i, _)| i)
+            .collect();
+        let (Some(&first), Some(&last)) = (positions.first(), positions.last()) else {
+            return 0;
+        };
+        let max_down = (self.entries.len() - 1 - last) as isize;
+        let delta = delta.clamp(-(first as isize), max_down);
+        if delta == 0 {
+            return 0;
+        }
+        let (moved, mut rest): (Vec<Entry>, Vec<Entry>) =
+            self.entries.drain(..).partition(|e| ids.contains(&e.id));
+        // Each moved entry keeps its offset to the others; insert in order at shifted indices.
+        for (entry, pos) in moved.into_iter().zip(positions) {
+            let target = (pos as isize + delta) as usize;
+            rest.insert(target.min(rest.len()), entry);
+        }
+        self.entries = rest;
+        delta
+    }
+
     fn order_len(&self) -> usize {
         match &self.shuffle {
             Some(s) => s.order.len(),
@@ -487,5 +558,65 @@ mod tests {
         assert_eq!(t.display_title(), "Song Name");
         t.title = Some("Real Title".into());
         assert_eq!(t.display_title(), "Real Title");
+    }
+}
+
+#[cfg(test)]
+mod editing_tests {
+    use super::*;
+
+    fn named(names: &[&str]) -> (Playlist, Vec<EntryId>) {
+        let mut pl = Playlist::new();
+        let ids = names
+            .iter()
+            .map(|n| pl.push(Track::new(Location::File(format!("{n}.mp3").into()))))
+            .collect();
+        (pl, ids)
+    }
+
+    fn order(pl: &Playlist) -> String {
+        pl.entries()
+            .iter()
+            .map(|e| e.track.display_title())
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    #[test]
+    fn move_entries_keeps_block_shape_and_stops_at_ends() {
+        let (mut pl, ids) = named(&["a", "b", "c", "d", "e"]);
+        assert_eq!(pl.move_entries(&[ids[1], ids[3]], 1), 1);
+        assert_eq!(order(&pl), "acbed");
+        assert_eq!(
+            pl.move_entries(&[ids[1], ids[3]], 10),
+            0,
+            "already at the end"
+        );
+        assert_eq!(pl.move_entries(&[ids[1], ids[3]], -10), -2);
+        assert_eq!(order(&pl), "badce");
+    }
+
+    #[test]
+    fn remove_crop_sort_reverse() {
+        let (mut pl, ids) = named(&["c", "a", "d", "b"]);
+        pl.set_current(ids[0]);
+        pl.sort_by_key(|t| t.display_title());
+        assert_eq!(order(&pl), "abcd");
+        pl.reverse();
+        assert_eq!(order(&pl), "dcba");
+        assert_eq!(pl.remove_many(&[ids[0], ids[1]]), 2);
+        assert_eq!(pl.current_id(), None);
+        assert_eq!(order(&pl), "db");
+        pl.crop(&[ids[3]]);
+        assert_eq!(order(&pl), "b");
+    }
+
+    #[test]
+    fn randomize_is_a_permutation() {
+        let (mut pl, _) = named(&["a", "b", "c", "d", "e", "f"]);
+        pl.randomize(42);
+        let mut letters: Vec<char> = order(&pl).chars().collect();
+        letters.sort_unstable();
+        assert_eq!(letters.into_iter().collect::<String>(), "abcdef");
     }
 }
