@@ -5,8 +5,9 @@
 //! artist, title, album and duration. What LRCLIB returns is kept in the `lyrics` folder of
 //! the config folder, for this computer only, so a song is looked up once.
 //!
-//! For internet streams only the station's "Artist - Title" announcement is known, not when
-//! the song started, so their lyrics are shown unsynced.
+//! For internet streams only the station's "Artist - Title" announcement is known. A song
+//! announced while listening is taken to start at the announcement; the song playing when
+//! the stream was tuned in has an unknown start, so its lyrics are shown unsynced.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,8 @@ const LRCLIB: &str = "https://lrclib.net";
 const RETRY_NOT_FOUND: Duration = Duration::from_secs(7 * 24 * 3600);
 /// LRCLIB matches a song's duration within about 2 seconds.
 const DURATION_SLACK: f64 = 3.0;
+/// A stream title announced this soon after tuning in belongs to a song already playing.
+const STREAM_SETTLE: Duration = Duration::from_secs(10);
 
 /// The song the lyrics are for.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,14 +42,23 @@ struct Song {
     duration: Option<Duration>,
     /// For the window's heading.
     display: String,
+    /// Where the offset is kept: the file, or the station (its delay is the same for every
+    /// song).
+    offset_key: String,
+    /// For a stream: where in it the song started, when that is known.
+    started: Option<Duration>,
 }
 
 impl Song {
     fn of(track: &Track) -> Song {
-        let (key, file, stream) = match &track.location {
-            Location::File(path) => (path.display().to_string(), Some(path.clone()), false),
+        let (key, offset_key, file, stream) = match &track.location {
+            Location::File(path) => {
+                let key = path.display().to_string();
+                (key.clone(), key, Some(path.clone()), false)
+            }
             Location::Url(url) => (
                 format!("{url}\n{}", track.title.as_deref().unwrap_or_default()),
+                url.clone(),
                 None,
                 true,
             ),
@@ -60,6 +72,8 @@ impl Song {
             album: track.album.clone(),
             duration: track.duration,
             display: track.display_title(),
+            offset_key,
+            started: None,
         }
     }
 
@@ -155,10 +169,15 @@ impl LyricsFinder {
     /// The lyrics window opened or closed. Nothing is looked up while it is closed.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
+        if !active {
+            // Title changes go unseen while closed: a stream's next song can't be timed.
+            self.song = None;
+        }
     }
 
-    /// The song that is playing (or selected); looks up its lyrics when it changed.
-    pub fn update(&mut self, track: Option<&Track>) {
+    /// The song that is playing (or selected), and the playback position; looks up the
+    /// song's lyrics when it changed.
+    pub fn update(&mut self, track: Option<&Track>, position: Duration) {
         if !self.active {
             return;
         }
@@ -172,6 +191,17 @@ impl LyricsFinder {
                 self.rebuild();
             }
             return;
+        }
+        let mut song = song;
+        // A stream announced a new song while playing: it starts about now (the player
+        // announces titles as their audio is heard). The first title after tuning in
+        // belongs to a song already under way.
+        if let (Some(new), Some(old)) = (&mut song, &self.song)
+            && new.stream
+            && new.offset_key == old.offset_key
+            && position >= STREAM_SETTLE
+        {
+            new.started = Some(position);
         }
         self.song = song;
         self.lookup(false);
@@ -215,9 +245,9 @@ impl LyricsFinder {
         let offset = if delta_ms == 0 {
             0
         } else {
-            (self.offsets.get(&song.key) + delta_ms).clamp(-60_000, 60_000)
+            (self.offsets.get(&song.offset_key) + delta_ms).clamp(-60_000, 60_000)
         };
-        self.offsets.set(&song.key, offset);
+        self.offsets.set(&song.offset_key, offset);
         self.rebuild();
     }
 
@@ -228,20 +258,23 @@ impl LyricsFinder {
     /// Rebuilds the window's view after anything changed.
     fn rebuild(&mut self) {
         let song = self.song.as_ref();
-        let offset_ms = song.map_or(0, |s| self.offsets.get(&s.key));
+        let offset_ms = song.map_or(0, |s| self.offsets.get(&s.offset_key));
         let (lines, status): (Rc<[LyricLine]>, String) = match (&self.found, song) {
             (_, None) => (Rc::new([]), "Nothing is playing".into()),
             (None, Some(_)) if self.pending.is_some() => (Rc::new([]), "Searching...".into()),
             (None, Some(_)) => (Rc::new([]), String::new()),
             (Some(found), Some(song)) => match found {
-                Lookup::Lyrics { lyrics, source } => {
-                    let lyrics = if song.stream {
-                        lyrics.unsynced()
-                    } else {
-                        lyrics.clone()
-                    };
-                    (shifted(&lyrics, offset_ms), source.clone())
-                }
+                Lookup::Lyrics { lyrics, source } => match (song.stream, song.started) {
+                    (false, _) => (shifted(lyrics, Duration::ZERO, offset_ms), source.clone()),
+                    (true, Some(start)) if lyrics.synced() => {
+                        (shifted(lyrics, start, offset_ms), source.clone())
+                    }
+                    (true, Some(_)) => (shifted(lyrics, Duration::ZERO, 0), source.clone()),
+                    (true, None) => (
+                        shifted(&lyrics.unsynced(), Duration::ZERO, 0),
+                        format!("{source} (not synced: tuned in mid-song)"),
+                    ),
+                },
                 Lookup::Instrumental => (Rc::new([]), "Instrumental".into()),
                 Lookup::NotFound => (Rc::new([]), "No lyrics found".into()),
                 Lookup::Unknown(why) | Lookup::Failed(why) => (Rc::new([]), why.clone()),
@@ -257,14 +290,14 @@ impl LyricsFinder {
     }
 }
 
-/// The lines with `offset_ms` added to their times.
-fn shifted(lyrics: &Lyrics, offset_ms: i32) -> Rc<[LyricLine]> {
+/// The lines with `start` and `offset_ms` added to their times.
+fn shifted(lyrics: &Lyrics, start: Duration, offset_ms: i32) -> Rc<[LyricLine]> {
     lyrics
         .lines
         .iter()
         .map(|l| LyricLine {
             time: l.time.map(|t| {
-                let ms = t.as_millis() as i64 + i64::from(offset_ms);
+                let ms = (start + t).as_millis() as i64 + i64::from(offset_ms);
                 Duration::from_millis(ms.max(0) as u64)
             }),
             text: l.text.clone(),
@@ -565,13 +598,13 @@ mod tests {
         let client = Client::new(None);
         client.set_online(false);
         let mut finder = LyricsFinder::new(client, Some(&dir));
-        finder.update(Some(&file_track(&song)));
+        finder.update(Some(&file_track(&song)), Duration::ZERO);
         assert!(
             finder.view().lines.is_empty(),
             "nothing while the window is closed"
         );
         finder.set_active(true);
-        finder.update(Some(&file_track(&song)));
+        finder.update(Some(&file_track(&song)), Duration::ZERO);
         assert_eq!(finder.view().status, "Searching...");
         wait(&mut finder);
         let view = finder.view();
@@ -604,7 +637,7 @@ mod tests {
 
         let mut stream = Track::new(Location::Url("http://radio/".into()));
         stream.title = Some("Radio One".into());
-        finder.update(Some(&stream));
+        finder.update(Some(&stream), Duration::ZERO);
         wait(&mut finder);
         assert_eq!(
             finder.view().status,
@@ -612,7 +645,7 @@ mod tests {
         );
 
         stream.title = Some("Some Artist - Some Song".into());
-        finder.update(Some(&stream));
+        finder.update(Some(&stream), Duration::ZERO);
         wait(&mut finder);
         assert_eq!(finder.view().status, "Online services are off");
 
@@ -623,12 +656,12 @@ mod tests {
         ] {
             let path = dir.join(name);
             std::fs::write(&path, b"not audio").unwrap();
-            finder.update(Some(&file_track(&path)));
+            finder.update(Some(&file_track(&path)), Duration::ZERO);
             wait(&mut finder);
             assert_eq!(finder.view().status, status, "{name}");
         }
 
-        finder.update(None);
+        finder.update(None, Duration::ZERO);
         assert_eq!(finder.view().status, "Nothing is playing");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -711,6 +744,53 @@ mod tests {
         let song = ("Some Artist", "Song", Some("Album"));
         let duration = Some(Duration::from_secs(180));
         lrclib(client, Some(store), base, song, duration, fresh)
+    }
+
+    #[test]
+    fn radio_songs_announced_while_listening_are_synced() {
+        let dir = temp_dir("radio");
+        let client = Client::new(None);
+        client.set_online(false);
+        let mut finder = LyricsFinder::new(client, Some(&dir));
+        finder.set_active(true);
+        let found = Lookup::Lyrics {
+            lyrics: Lyrics::parse("[00:01.00]one\n[00:05.00]two"),
+            source: "Lyrics: LRCLIB".into(),
+        };
+        let mut stream = Track::new(Location::Url("http://radio/".into()));
+        let mut play = |finder: &mut LyricsFinder, title: &str, at: u64| {
+            stream.title = Some(title.into());
+            finder.update(Some(&stream), Duration::from_secs(at));
+            wait(finder);
+            // Pretend LRCLIB answered.
+            finder.found = Some(found.clone());
+            finder.rebuild();
+            finder.view()
+        };
+
+        // Tuned in: the first song is under way, its start unknown.
+        let view = play(&mut finder, "A - First", 2);
+        assert_eq!(view.lines[0].time, None);
+        assert!(view.status.contains("tuned in mid-song"), "{}", view.status);
+
+        // The next song starts when the station announces it.
+        let view = play(&mut finder, "B - Second", 200);
+        assert_eq!(view.lines[0].time, Some(Duration::from_secs(201)));
+        assert_eq!(view.lines[1].time, Some(Duration::from_secs(205)));
+        assert_eq!(view.status, "Lyrics: LRCLIB");
+
+        // The offset belongs to the station, so it carries over to the next song.
+        finder.adjust_offset(-500);
+        let view = play(&mut finder, "C - Third", 400);
+        assert_eq!(view.offset_ms, -500);
+        assert_eq!(view.lines[0].time, Some(Duration::from_millis(400_500)));
+
+        // Closing the window misses title changes: reopened, the song is mid-way again.
+        finder.set_active(false);
+        finder.set_active(true);
+        let view = play(&mut finder, "D - Fourth", 600);
+        assert_eq!(view.lines[0].time, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -286,7 +286,9 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [x] Offset adjustment (± 0.1 s) per song with the window's -/+ buttons or its menu, kept in
       `lyrics-offsets.txt`; "No lyrics found" / "Instrumental" shown in the window, "Search again" in its menu
 - [ ] Optional, not done: the current lyric line in the main window's scrolling title
-- [x] Streams: unsynced lyrics for the station's "Artist - Title" announcement (song start time is unknown)
+- [x] Streams: lyrics for the station's "Artist - Title" announcement. A song announced while listening is
+      synced from the moment its title is heard; the song playing when tuning in (or when the window opens) is
+      shown unsynced. Offsets for streams are kept per station, since its delay is the same for every song
 - Also: the `User-Agent` now carries the homepage ("ampli/0.1.0 (https://github.com/jaxx/ampli)"), as LRCLIB asks
 
 #### 7.3 Podcasts

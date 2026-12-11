@@ -410,6 +410,7 @@ impl Controller for Gui {
             entry_id
                 .and_then(|id| session.playlist.get(id))
                 .map(|e| &e.track),
+            status.position,
         );
         let mut title = match entry_id.and_then(|id| session.playlist.get(id).map(|e| (id, e))) {
             Some((id, entry)) => {
