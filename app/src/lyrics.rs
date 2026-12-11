@@ -45,8 +45,9 @@ struct Song {
     /// Where the offset is kept: the file, or the station (its delay is the same for every
     /// song).
     offset_key: String,
-    /// For a stream: where in it the song started, when that is known.
-    started: Option<Duration>,
+    /// For a stream: where in it the song started, in milliseconds, when that is known.
+    /// Negative for a song that started before tuning in (synced by a click).
+    started: Option<i64>,
 }
 
 impl Song {
@@ -201,7 +202,7 @@ impl LyricsFinder {
             && new.offset_key == old.offset_key
             && position >= STREAM_SETTLE
         {
-            new.started = Some(position);
+            new.started = Some(position.as_millis() as i64);
         }
         self.song = song;
         self.lookup(false);
@@ -251,6 +252,37 @@ impl LyricsFinder {
         self.rebuild();
     }
 
+    /// On a stream: line `line` of the shown lyrics is being sung at `position`. Syncs the
+    /// lyrics to it: a song whose start was unknown gets one; otherwise the station's offset
+    /// changes.
+    pub fn sync_line(&mut self, line: usize, position: Duration) {
+        let (Some(song), Some(Lookup::Lyrics { lyrics, .. })) = (&mut self.song, &self.found)
+        else {
+            return;
+        };
+        let Some(time) = lyrics.lines.get(line).and_then(|l| l.time) else {
+            return;
+        };
+        if !song.stream {
+            return;
+        }
+        let ms = |d: Duration| d.as_millis() as i64;
+        let offset = i64::from(self.offsets.get(&song.offset_key));
+        match song.started {
+            // The station's offset still applies, so the line lands where clicked.
+            None => {
+                let start = ms(position) - ms(time) - offset;
+                song.started = Some(start);
+            }
+            Some(start) => {
+                let delta = ms(position) - (start + ms(time) + offset);
+                let new = (offset + delta).clamp(-60_000, 60_000) as i32;
+                self.offsets.set(&song.offset_key, new);
+            }
+        }
+        self.rebuild();
+    }
+
     pub fn view(&self) -> LyricsView {
         self.view.clone()
     }
@@ -265,17 +297,18 @@ impl LyricsFinder {
             (None, Some(_)) => (Rc::new([]), String::new()),
             (Some(found), Some(song)) => match found {
                 Lookup::Lyrics { lyrics, source } => match (song.stream, song.started) {
-                    (false, _) => (shifted(lyrics, Duration::ZERO, offset_ms), source.clone()),
+                    (false, _) => (shifted(lyrics, 0, offset_ms), source.clone()),
                     // Stations announce songs a little early or late: say how to fix it.
                     (true, Some(start)) if lyrics.synced() => (
                         shifted(lyrics, start, offset_ms),
                         format!("{source} - click the line you hear to sync"),
                     ),
-                    (true, Some(_)) => (shifted(lyrics, Duration::ZERO, 0), source.clone()),
-                    (true, None) => (
-                        shifted(&lyrics.unsynced(), Duration::ZERO, 0),
-                        format!("{source} (not synced: tuned in mid-song)"),
+                    // Line for line (pauses kept), so a click names the right line to sync.
+                    (true, None) if lyrics.synced() => (
+                        untimed(lyrics),
+                        format!("{source} - tuned in mid-song: click the line you hear to sync"),
                     ),
+                    (true, _) => (shifted(lyrics, 0, 0), source.clone()),
                 },
                 Lookup::Instrumental => (Rc::new([]), "Instrumental".into()),
                 Lookup::NotFound => (Rc::new([]), "No lyrics found".into()),
@@ -292,14 +325,26 @@ impl LyricsFinder {
     }
 }
 
-/// The lines with `start` and `offset_ms` added to their times.
-fn shifted(lyrics: &Lyrics, start: Duration, offset_ms: i32) -> Rc<[LyricLine]> {
+/// The lines without their times.
+fn untimed(lyrics: &Lyrics) -> Rc<[LyricLine]> {
+    lyrics
+        .lines
+        .iter()
+        .map(|l| LyricLine {
+            time: None,
+            text: l.text.clone(),
+        })
+        .collect()
+}
+
+/// The lines with `start_ms` and `offset_ms` added to their times.
+fn shifted(lyrics: &Lyrics, start_ms: i64, offset_ms: i32) -> Rc<[LyricLine]> {
     lyrics
         .lines
         .iter()
         .map(|l| LyricLine {
             time: l.time.map(|t| {
-                let ms = (start + t).as_millis() as i64 + i64::from(offset_ms);
+                let ms = start_ms + t.as_millis() as i64 + i64::from(offset_ms);
                 Duration::from_millis(ms.max(0) as u64)
             }),
             text: l.text.clone(),
@@ -774,6 +819,11 @@ mod tests {
         let view = play(&mut finder, "A - First", 2);
         assert_eq!(view.lines[0].time, None);
         assert!(view.status.contains("tuned in mid-song"), "{}", view.status);
+        assert!(
+            view.status.contains("click the line you hear"),
+            "{}",
+            view.status
+        );
 
         // The next song starts when the station announces it.
         let view = play(&mut finder, "B - Second", 200);
@@ -795,6 +845,37 @@ mod tests {
         finder.set_active(true);
         let view = play(&mut finder, "D - Fourth", 600);
         assert_eq!(view.lines[0].time, None);
+
+        // Clicking the line being sung gives the song its start (the station's -0.5 s still
+        // applies): "two" (5 s into the song) is heard at 650 s.
+        finder.sync_line(1, Duration::from_secs(650));
+        let view = finder.view();
+        assert_eq!(view.lines[1].time, Some(Duration::from_secs(650)));
+        assert_eq!(view.lines[0].time, Some(Duration::from_secs(646)));
+        assert_eq!(view.offset_ms, -500, "the station's offset is kept");
+
+        // Once synced, a click moves the station's offset: "one" is heard at 647.2 s.
+        finder.sync_line(0, Duration::from_millis(647_200));
+        let view = finder.view();
+        assert_eq!(view.lines[0].time, Some(Duration::from_millis(647_200)));
+        assert_eq!(view.offset_ms, 700);
+        // Out of range lines and files are left alone.
+        finder.sync_line(9, Duration::from_secs(1));
+        assert_eq!(finder.view().offset_ms, 700);
+
+        // Tuned in a few seconds ago, mid-way through a song: it started before tuning in.
+        finder.set_active(false);
+        finder.set_active(true);
+        let view = play(&mut finder, "E - Fifth", 3);
+        assert_eq!(view.lines[0].time, None);
+        finder.sync_line(1, Duration::from_secs(4));
+        let view = finder.view();
+        assert_eq!(view.lines[1].time, Some(Duration::from_secs(4)));
+        assert_eq!(
+            view.lines[0].time,
+            Some(Duration::ZERO),
+            "sung before tuning in"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

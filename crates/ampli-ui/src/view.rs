@@ -280,6 +280,9 @@ pub enum Action {
     /// Moves the lyrics of the playing song by this many milliseconds (positive: later).
     LyricsOffset(i32),
     LyricsResetOffset,
+    /// A stream's line (an index into `LyricsView::lines`) is being sung now: sync the lyrics
+    /// to it.
+    LyricsSyncLine(usize),
     /// Looks the lyrics up again, bypassing what was found or cached before.
     LyricsSearchAgain,
 

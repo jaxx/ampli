@@ -602,6 +602,10 @@ impl Controller for Gui {
             Action::LyricsOffset(delta) => self.lyrics.adjust_offset(delta),
             Action::LyricsResetOffset => self.lyrics.adjust_offset(0),
             Action::LyricsSearchAgain => self.lyrics.search_again(),
+            Action::LyricsSyncLine(line) => {
+                let position = self.session.player.status().position;
+                self.lyrics.sync_line(line, position);
+            }
 
             // Window actions are handled by the UI.
             Action::LoadSkin
