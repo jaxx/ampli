@@ -19,6 +19,7 @@ use ampli_vis::{Analyzer, VisFrame};
 
 use crate::archive::Archive;
 use crate::browser::{Browser, Outcome, Source};
+use crate::caster::Caster;
 use crate::discord::{Activity, DiscordStatus};
 use crate::downloads::Downloads;
 use crate::lyrics::LyricsFinder;
@@ -61,6 +62,8 @@ pub struct Gui {
     podcasts: Arc<Podcasts>,
     browser: Browser,
     lyrics: LyricsFinder,
+    /// "Cast to": devices and the cast session.
+    caster: Caster,
 }
 
 /// The HTTP client for online services, caching in the config folder's `cache` folder.
@@ -129,6 +132,7 @@ impl Gui {
             podcasts,
             progress,
             lyrics: LyricsFinder::new(client, config_dir),
+            caster: Caster::default(),
         };
         gui.rebuild_presets();
         gui.apply_prefs();
@@ -460,6 +464,9 @@ impl Controller for Gui {
                 Notice::Stopped | Notice::StreamTitle(_) => {}
             }
         }
+        if let Some(message) = self.caster.tick(&self.session.player) {
+            self.show_message(message);
+        }
         let commands = self.media.as_ref().map(MediaKeys::poll).unwrap_or_default();
         for command in commands {
             self.media_command(command);
@@ -695,6 +702,16 @@ impl Controller for Gui {
             }
             Action::BrowserBack => self.browser.back(),
             Action::BrowserCommand { row, command } => self.browser.command(row, &command),
+            Action::CastTo(index) => {
+                let message = self.caster.cast_to(index, &self.session.player);
+                self.show_message(message);
+            }
+            Action::StopCasting => {
+                if let Some(name) = self.caster.stop(&self.session.player) {
+                    self.show_message(format!("Stopped casting to {name}"));
+                }
+            }
+            Action::FindCastDevices => self.caster.search(),
             Action::BrowserListCommand(command) => match command.as_str() {
                 "import-opml" => self.import_podcasts(),
                 "export-opml" => self.export_podcasts(),
@@ -739,6 +756,7 @@ impl Controller for Gui {
 
     fn menu(&mut self, kind: MenuKind) -> Vec<MenuItem> {
         match kind {
+            MenuKind::Cast => self.caster.menu(),
             MenuKind::EqPresets => {
                 let current = self.session.player.eq();
                 let builtin = builtin_presets().len();

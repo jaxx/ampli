@@ -52,5 +52,7 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-11 | RSS 2.0 enclosures, iTunes podcast tags (`itunes:duration`, `itunes:image`), OPML 2.0 subscription lists (`app/src/podcasts.rs`) | Public specifications (RSS 2.0, Apple's podcast RSS requirements, OPML 2.0) |
 | 2026-12-11 | HTTP `Range` requests for seeking in web audio files (`ampli-audio/src/stream.rs`) | RFC 9110 |
 | 2026-12-11 | Internet Archive advanced search (`advancedsearch.php`) and metadata (`/metadata/{id}`) APIs, file fields (`source`, `original`, `format`, `length`), `/download/` and `/services/img/` addresses (`app/src/archive.rs`) | The Internet Archive's public API documentation and its JSON answers |
+| 2026-12-11 | Cast protocol: `CastMessage` envelope fields, the connection, heartbeat, receiver and media namespaces and their JSON messages, the Default Media Receiver id; SSDP M-SEARCH and DIAL device descriptions (`app/src/cast.rs`) | Google's public Cast documentation (media messages), the publicly documented `cast_channel.proto` layout, the UPnP Device Architecture and DIAL specifications |
+| 2026-12-11 | WAV (RIFF) header for an endless 16-bit PCM stream (`app/src/cast_server.rs`) | Public RIFF/WAVE format description |
 | 2026-12-11 | iTunes Search API: `/search` and `/lookup` for podcasts, result fields (`app/src/podcasts.rs`) | Apple's public iTunes Search API documentation |
 | 2026-12-11 | Podcasts tab, subscriptions, episode lists, episode progress and "new episodes" | Original |

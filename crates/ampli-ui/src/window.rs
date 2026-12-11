@@ -711,6 +711,7 @@ impl<C: Controller> App<'_, C> {
         ];
         items.extend(self.window_items());
         items.extend([
+            MenuItem::new("Cast to >", Action::OpenMenu(MenuKind::Cast)),
             MenuItem::new("Skins >", Action::OpenMenu(MenuKind::Skins)),
             MenuItem::new("Visualizer >", Action::OpenMenu(MenuKind::Visualizer)),
             MenuItem::new("Options >", Action::OpenMenu(MenuKind::Options)),

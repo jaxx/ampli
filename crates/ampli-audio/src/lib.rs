@@ -15,7 +15,7 @@ pub use decoder::{ChunkSpec, Decoder, ReplayGainTags, TrackInfo, probe};
 pub use eq::Equalizer;
 pub use error::AudioError;
 pub use gain::{ReplayGain, ReplayGainMode};
-pub use player::{Event, PlayState, Player, QueuedTrack, Status};
+pub use player::{CastFeed, Event, PlayState, Player, QueuedTrack, Status};
 pub use resample::StreamResampler;
 
 /// File extensions the decoder is expected to handle.

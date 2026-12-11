@@ -30,6 +30,11 @@ A music player written in Rust that loads classic `.wsz` skins.
   Archive, netlabels, LibriVox audiobooks or old time radio. Opening an item lists its tracks in the
   best format it has (FLAC, Ogg or MP3); Play adds a whole concert or album. The item's license shows
   above its tracks and in File info.
+- **Casting** (main menu, "Cast to"): plays on a Chromecast or a TV or speaker with Chromecast built
+  in. The device plays what ampli plays, with your EQ, crossfade and volume, gaplessly across tracks;
+  pause, seek and the playlist work as usual. It runs a few seconds behind ampli's display. The first
+  time, Windows asks whether ampli may accept connections on your network: allow it, so the device
+  can fetch the sound.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
   [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
   there (on the radio: click the line you hear to sync it), and nudge the timing with -/+.

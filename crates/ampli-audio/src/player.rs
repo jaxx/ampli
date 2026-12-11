@@ -97,6 +97,36 @@ enum Command {
     Shutdown,
 }
 
+/// What the player plays while casting: interleaved stereo at `sample_rate`, after volume and
+/// balance, at the pace of this computer's output device. Read it from any thread.
+#[derive(Clone)]
+pub struct CastFeed {
+    samples: Arc<Mutex<Consumer<f32>>>,
+    pub sample_rate: u32,
+}
+
+impl std::fmt::Debug for CastFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CastFeed")
+            .field("sample_rate", &self.sample_rate)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CastFeed {
+    /// Moves what was played since the last call to `out`.
+    pub fn read(&self, out: &mut Vec<f32>) {
+        let mut samples = lock(&self.samples);
+        let n = samples.slots();
+        if let Ok(chunk) = samples.read_chunk(n) {
+            let (a, b) = chunk.as_slices();
+            out.extend_from_slice(a);
+            out.extend_from_slice(b);
+            chunk.commit_all();
+        }
+    }
+}
+
 /// Plays one track at a time on the default output device, with gapless transitions to a
 /// queued next track.
 pub struct Player {
@@ -110,6 +140,8 @@ pub struct Player {
     eq: Mutex<EqSettings>,
     /// Played samples for visualizations.
     vis: Mutex<Consumer<f32>>,
+    /// Played audio for a cast device, while casting.
+    cast: Arc<Mutex<Consumer<f32>>>,
     // Declared last so the engine thread is joined before the stream stops.
     _output: Output,
 }
@@ -132,7 +164,7 @@ impl Player {
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
 
         let output_events = event_tx.clone();
-        let (output, producer, vis) = output::open(Arc::clone(&shared), move |error| {
+        let (output, producer, vis, cast) = output::open(Arc::clone(&shared), move |error| {
             let _ = output_events.send(Event::OutputError(error));
         })?;
 
@@ -172,6 +204,7 @@ impl Player {
             engine: Some(engine),
             eq: Mutex::new(EqSettings::default()),
             vis: Mutex::new(vis),
+            cast: Arc::new(Mutex::new(cast)),
             _output: output,
         })
     }
@@ -261,6 +294,28 @@ impl Player {
             out.extend_from_slice(b);
             chunk.commit_all();
         }
+    }
+
+    /// Where the audio goes while casting (see [`Player::set_casting`]).
+    pub fn cast_feed(&self) -> CastFeed {
+        CastFeed {
+            samples: Arc::clone(&self.cast),
+            sample_rate: self.sample_rate,
+        }
+    }
+
+    /// Casting on: what is played goes to the cast feed and this computer's device plays
+    /// silence; time, crossfade and the visualization go on as before. Off: plays here again.
+    pub fn set_casting(&self, on: bool) {
+        if on && !self.is_casting() {
+            // Nothing left over from an earlier cast.
+            self.cast_feed().read(&mut Vec::new());
+        }
+        self.shared.casting.store(on, Ordering::Release);
+    }
+
+    pub fn is_casting(&self) -> bool {
+        self.shared.casting.load(Ordering::Acquire)
     }
 
     /// What is audible right now.

@@ -17,6 +17,8 @@ use crate::AudioError;
 const BUFFER_SECONDS: f32 = 0.5;
 /// How many played samples (mono) the visualization tap keeps when nobody reads them.
 const VIS_SECONDS: f32 = 0.25;
+/// How much played audio (stereo) waits for the cast server; more is dropped.
+const CAST_SECONDS: f32 = 2.0;
 
 /// State shared by the control side, the engine thread and the audio callback.
 #[derive(Debug)]
@@ -27,6 +29,8 @@ pub(crate) struct Shared {
     /// Set by the engine to ask the callback to discard everything buffered; the callback
     /// clears it when done.
     pub flush_requested: AtomicBool,
+    /// Casting: what is played goes to the cast feed, and the device plays silence.
+    pub casting: AtomicBool,
     /// Linear gain, stored as `f32` bits.
     volume: AtomicU32,
     /// -1.0 (left) ..= 1.0 (right), stored as `f32` bits.
@@ -39,6 +43,7 @@ impl Shared {
             consumed_frames: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             flush_requested: AtomicBool::new(false),
+            casting: AtomicBool::new(false),
             volume: AtomicU32::new(1.0f32.to_bits()),
             balance: AtomicU32::new(0.0f32.to_bits()),
         }
@@ -78,11 +83,15 @@ pub(crate) struct Output {
     pub channels: usize,
 }
 
+/// An open output: the device, where the player writes, and what the visualization and the cast
+/// feed read.
+pub(crate) type Opened = (Output, Producer<f32>, Consumer<f32>, Consumer<f32>);
+
 /// Opens the default output device and starts its stream.
 pub(crate) fn open(
     shared: Arc<Shared>,
     on_error: impl FnMut(String) + Send + 'static,
-) -> Result<(Output, Producer<f32>, Consumer<f32>), AudioError> {
+) -> Result<Opened, AudioError> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or(AudioError::NoOutputDevice)?;
@@ -95,10 +104,20 @@ pub(crate) fn open(
     let (producer, consumer) = RingBuffer::<f32>::new(capacity);
     let (vis_producer, vis_consumer) =
         RingBuffer::<f32>::new((sample_rate as f32 * VIS_SECONDS) as usize);
+    let (cast_producer, cast_consumer) =
+        RingBuffer::<f32>::new((sample_rate as f32 * CAST_SECONDS) as usize * 2);
 
     macro_rules! build {
         ($t:ty) => {
-            build_stream::<$t>(&device, config, consumer, vis_producer, shared, on_error)?
+            build_stream::<$t>(
+                &device,
+                config,
+                consumer,
+                vis_producer,
+                cast_producer,
+                shared,
+                on_error,
+            )?
         };
     }
     let stream = match format {
@@ -121,6 +140,7 @@ pub(crate) fn open(
         },
         producer,
         vis_consumer,
+        cast_consumer,
     ))
 }
 
@@ -129,6 +149,7 @@ fn build_stream<T>(
     config: StreamConfig,
     mut consumer: Consumer<f32>,
     mut vis: Producer<f32>,
+    mut cast: Producer<f32>,
     shared: Arc<Shared>,
     mut on_error: impl FnMut(String) + Send + 'static,
 ) -> Result<cpal::Stream, AudioError>
@@ -139,7 +160,7 @@ where
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            fill(data, channels, &mut consumer, &mut vis, &shared);
+            fill(data, channels, &mut consumer, &mut vis, &mut cast, &shared);
         },
         move |err| on_error(err.to_string()),
         None,
@@ -148,12 +169,14 @@ where
 }
 
 /// The real-time callback body. A mono mix of what is played (before volume) goes to `vis`;
-/// it is dropped when the visualization does not keep up.
+/// it is dropped when the visualization does not keep up. While casting, the first two
+/// channels (after volume and balance) go to `cast` instead of the device, which plays silence.
 fn fill<T>(
     data: &mut [T],
     channels: usize,
     consumer: &mut Consumer<f32>,
     vis: &mut Producer<f32>,
+    cast: &mut Producer<f32>,
     shared: &Shared,
 ) where
     T: Sample + FromSample<f32>,
@@ -190,17 +213,41 @@ fn fill<T>(
                     (sum, n) = (0.0, 0);
                 }
             }
-            for (i, (out, &s)) in data.iter_mut().zip(a.iter().chain(b)).enumerate() {
-                let gain = match (channels, i % channels) {
-                    (1, _) => mono,
-                    (_, 0) => left,
-                    (_, 1) => right,
-                    _ => mono,
-                };
-                *out = T::from_sample((s * gain).clamp(-1.0, 1.0));
+            if shared.casting.load(Ordering::Acquire) {
+                // Stereo for the cast device (mono doubled, channels past two dropped); the
+                // local device gets the silence below. No allocation: this is the audio thread.
+                let (mut l, mut n) = (0.0f32, 0);
+                for &s in a.iter().chain(b) {
+                    match n {
+                        0 => l = s,
+                        1 if cast.slots() >= 2 => {
+                            let _ = cast.push((l * left).clamp(-1.0, 1.0));
+                            let _ = cast.push((s * right).clamp(-1.0, 1.0));
+                        }
+                        _ => {}
+                    }
+                    n += 1;
+                    if n == channels {
+                        if channels == 1 && cast.slots() >= 2 {
+                            let _ = cast.push((l * mono).clamp(-1.0, 1.0));
+                            let _ = cast.push((l * mono).clamp(-1.0, 1.0));
+                        }
+                        n = 0;
+                    }
+                }
+            } else {
+                for (i, (out, &s)) in data.iter_mut().zip(a.iter().chain(b)).enumerate() {
+                    let gain = match (channels, i % channels) {
+                        (1, _) => mono,
+                        (_, 0) => left,
+                        (_, 1) => right,
+                        _ => mono,
+                    };
+                    *out = T::from_sample((s * gain).clamp(-1.0, 1.0));
+                }
+                written = frames * channels;
             }
             chunk.commit_all();
-            written = frames * channels;
             shared
                 .consumed_frames
                 .fetch_add(frames as u64, Ordering::AcqRel);
@@ -226,12 +273,54 @@ mod tests {
         let shared = Shared::new();
         shared.set_balance(-1.0); // hard left
         let mut out = [1.0f32; 6];
-        fill(&mut out, 2, &mut consumer, &mut vis, &shared);
+        fill(
+            &mut out,
+            2,
+            &mut consumer,
+            &mut vis,
+            &mut RingBuffer::new(8).0,
+            &shared,
+        );
         assert_eq!(out, [0.5, 0.0, 0.5, 0.0, 0.0, 0.0]);
         // The visualization gets the mono mix, before volume and balance.
         assert_eq!(played.slots(), 2);
         assert!((played.pop().unwrap() - 0.3).abs() < 1e-6);
         assert_eq!(shared.consumed_frames.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn casting_sends_stereo_after_volume_to_the_feed_and_silence_to_the_device() {
+        // Three channels: the third is not cast.
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(16);
+        for _ in 0..2 {
+            for s in [0.5, -0.4, 0.9] {
+                producer.push(s).unwrap();
+            }
+        }
+        let (mut vis, _played) = RingBuffer::<f32>::new(8);
+        let (mut cast, mut feed) = RingBuffer::<f32>::new(8);
+        let shared = Shared::new();
+        shared.set_volume(0.5);
+        shared.casting.store(true, Ordering::Relaxed);
+        let mut out = [1.0f32; 6];
+        fill(&mut out, 3, &mut consumer, &mut vis, &mut cast, &shared);
+        assert_eq!(out, [0.0; 6], "the device is silent");
+        let sent: Vec<f32> = std::iter::from_fn(|| feed.pop().ok()).collect();
+        assert_eq!(sent, [0.25, -0.2, 0.25, -0.2]);
+        assert_eq!(
+            shared.consumed_frames.load(Ordering::Relaxed),
+            2,
+            "time goes on"
+        );
+
+        // Mono is doubled.
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(4);
+        producer.push(0.5).unwrap();
+        shared.set_volume(1.0);
+        let mut out = [1.0f32; 1];
+        fill(&mut out, 1, &mut consumer, &mut vis, &mut cast, &shared);
+        let sent: Vec<f32> = std::iter::from_fn(|| feed.pop().ok()).collect();
+        assert_eq!(sent, [0.5, 0.5]);
     }
 
     #[test]
@@ -246,6 +335,7 @@ mod tests {
             &mut out,
             2,
             &mut consumer,
+            &mut RingBuffer::new(8).0,
             &mut RingBuffer::new(8).0,
             &shared,
         );
@@ -266,6 +356,7 @@ mod tests {
             &mut out,
             2,
             &mut consumer,
+            &mut RingBuffer::new(8).0,
             &mut RingBuffer::new(8).0,
             &shared,
         );

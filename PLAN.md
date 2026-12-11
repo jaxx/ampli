@@ -355,14 +355,20 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
       in the corner, and a "Station website" button; every status has a "Get ampli" button
 
 #### 7.6 Casting
-- [ ] Find devices on the local network: Chromecast via mDNS (`mdns-sd`), DLNA/UPnP renderers via SSDP (`rupnp`)
-- [ ] A small local HTTP server in ampli streams **the processed output** (after EQ, ReplayGain, crossfade) as FLAC
-      or WAV, so casting sounds the same as local playback. Gapless across tracks because it is one continuous stream
-- [ ] Chromecast control through the Cast protocol (`rust_cast`); DLNA through UPnP AVTransport
-      (`SetAVTransportURI`, play/pause/stop, volume)
-- [ ] "Cast to…" device menu in the main menu; ampli's transport buttons, volume and seek drive the device
+- [x] Find Cast devices on the local network: an SSDP search (DIAL) sent from each of this computer's IPv4
+      addresses, answers checked on the Cast port, names from the device description (`app/src/cast.rs`)
+- [ ] DLNA/UPnP renderers via SSDP
+- [x] A small local HTTP server in ampli streams **the processed output** (after EQ, ReplayGain, crossfade) as FLAC
+      or WAV, so casting sounds the same as local playback. Gapless across tracks because it is one continuous stream.
+      Done as endless 16-bit WAV (`app/src/cast_server.rs`); silence fills pauses and stops so the device stays
+      connected, and this computer's output plays silence while casting
+- [x] Chromecast control through the Cast protocol, spoken by ampli itself (see the findings below)
+- [ ] DLNA through UPnP AVTransport (`SetAVTransportURI`, play/pause/stop, volume)
+- [x] "Cast to >" device menu in the main menu (devices, Stop casting, Look for devices again); since the device
+      plays ampli's own output, ampli's transport, volume, EQ and seek work unchanged, and pause is passed on
 - [ ] The visualizer and lyrics are delayed by the measured device latency so they stay in sync with what is heard
-- [ ] Fall back to local output when the device disconnects
+- [x] Fall back to local output when the device disconnects, is taken over by another app, or fails to play
+      (with a message); quitting ampli closes the device's player
 - [ ] Open question: AirPlay (no maintained open Rust implementation yet)
 - Findings (2026-12-11, with a Telia TV box, Android TV with Chromecast built in, "Chromecast/1.6.18"):
   - The device answers SSDP and mDNS, but Windows on a *Public* network drops discovery answers; asking the
@@ -377,6 +383,10 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
   - A WAV stream served from this computer (`streamType` LIVE, endless sizes in the header) plays: the device
     asks for it about 1 s after LOAD, buffers about 5 s, then plays. That 5 to 6 s is the delay the
     visualizer and lyrics need. The first time, Windows asks whether ampli may accept connections
+  - ampli's own Cast code (2026-12-11): found "Telia TV" in 3 s; from "Cast to" to the device asking for the
+    stream about 2.3 s, playing 1.2 s later; pause and play reach the device in under half a second. The
+    receiver first reports IDLE with no reason (before it buffers): only IDLE with a reason ends the session.
+    A Samsung TV answers DIAL too but has no Cast port, so the Cast port check keeps it out of the menu
 
 #### 7.7 Auto-sync lyrics (proposed 2026-12-11, starts with a test)
 A local speech model listens to the singing and lines the lyrics up with it. No model of ampli's own: a pretrained

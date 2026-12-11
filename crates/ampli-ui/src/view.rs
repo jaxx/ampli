@@ -184,6 +184,8 @@ pub enum MenuKind {
     BrowserItems,
     /// Right click on the lyrics window.
     Lyrics,
+    /// Devices to cast to (from the controller).
+    Cast,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +281,13 @@ pub enum Action {
         row: usize,
         command: String,
     },
+    // Casting.
+    /// Plays on the cast device with this index in the Cast menu.
+    CastTo(usize),
+    StopCasting,
+    /// Looks for cast devices again.
+    FindCastDevices,
+
     /// A command for the shown list as a whole (e.g. importing podcasts), from
     /// [`crate::Controller::browser_commands`] with no rows.
     BrowserListCommand(String),

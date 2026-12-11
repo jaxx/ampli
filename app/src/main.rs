@@ -7,6 +7,9 @@
 
 mod archive;
 mod browser;
+mod cast;
+mod cast_server;
+mod caster;
 mod cli;
 mod console;
 mod discord;
