@@ -13,6 +13,9 @@ use ampli_audio::CastFeed;
 
 /// How often the stream is topped up.
 const TICK: Duration = Duration::from_millis(20);
+/// How long the player may give nothing before silence fills in. Shorter gaps are left to the
+/// device's buffer: silence sent for them would stay in the stream and add to the delay.
+const QUIET: Duration = Duration::from_millis(300);
 
 #[derive(Clone)]
 enum Source {
@@ -37,16 +40,27 @@ impl Source {
     }
 }
 
+/// What the server and its stream share.
+#[derive(Default)]
+struct State {
+    /// A device has asked for the stream.
+    connected: AtomicBool,
+    /// Bumped by each new connection, and set to `u64::MAX` by stopping: older streams end.
+    generation: AtomicU64,
+    /// The connection being served, to close it when stopping.
+    current: Mutex<Option<TcpStream>>,
+    /// Frames sent on the current connection.
+    sent: AtomicU64,
+    /// The device is paused: no silence, so nothing piles up in front of what comes next.
+    paused: AtomicBool,
+    requests: Mutex<Vec<String>>,
+}
+
 /// Serves the stream on a port of its own, to every address of this computer, until dropped.
 pub struct CastServer {
     port: u16,
-    /// A device has asked for the stream.
-    connected: Arc<AtomicBool>,
-    /// Bumped by each new listener connection and by stopping: older ones end.
-    generation: Arc<AtomicU64>,
-    /// The connection being served, to close it when stopping.
-    current: Arc<Mutex<Option<TcpStream>>>,
-    requests: Arc<Mutex<Vec<String>>>,
+    rate: u32,
+    state: Arc<State>,
 }
 
 impl std::fmt::Debug for CastServer {
@@ -72,24 +86,17 @@ impl CastServer {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let server = CastServer {
             port: listener.local_addr()?.port(),
-            connected: Arc::default(),
-            generation: Arc::default(),
-            current: Arc::default(),
-            requests: Arc::default(),
+            rate: source.rate(),
+            state: Arc::default(),
         };
-        let (connected, generation, current, requests) = (
-            Arc::clone(&server.connected),
-            Arc::clone(&server.generation),
-            Arc::clone(&server.current),
-            Arc::clone(&server.requests),
-        );
+        let state = Arc::clone(&server.state);
         thread::Builder::new()
             .name("cast-server".into())
             .spawn(move || {
                 for socket in listener.incoming() {
                     let Ok(mut socket) = socket else { continue };
                     // Stopped: the listener goes with this thread.
-                    if generation.load(Ordering::Acquire) == u64::MAX {
+                    if state.generation.load(Ordering::Acquire) == u64::MAX {
                         return;
                     }
                     let mut request = [0u8; 2048];
@@ -99,7 +106,7 @@ impl CastServer {
                         .next()
                         .unwrap_or_default()
                         .to_owned();
-                    lock(&requests).push(line.clone());
+                    lock(&state.requests).push(line.clone());
                     if !line.starts_with("GET ") {
                         let _ = socket.write_all(
                             b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n",
@@ -107,22 +114,21 @@ impl CastServer {
                         continue;
                     }
                     // The newest connection wins (a device that reconnects).
-                    let mine = generation.fetch_add(1, Ordering::AcqRel) + 1;
+                    let mine = state.generation.fetch_add(1, Ordering::AcqRel) + 1;
                     let old = match socket.try_clone() {
-                        Ok(handle) => lock(&current).replace(handle),
-                        Err(_) => lock(&current).take(),
+                        Ok(handle) => lock(&state.current).replace(handle),
+                        Err(_) => lock(&state.current).take(),
                     };
                     if let Some(old) = old {
                         let _ = old.shutdown(Shutdown::Both);
                     }
-                    connected.store(true, Ordering::Release);
-                    let (generation, source) = (Arc::clone(&generation), source.clone());
+                    state.sent.store(0, Ordering::Release);
+                    state.connected.store(true, Ordering::Release);
+                    let (state, source) = (Arc::clone(&state), source.clone());
                     let _ = thread::Builder::new()
                         .name("cast-stream".into())
                         .spawn(move || {
-                            let _ = stream(socket, &source, || {
-                                generation.load(Ordering::Acquire) == mine
-                            });
+                            let _ = stream(socket, &source, &state, mine);
                         });
                 }
             })?;
@@ -135,19 +141,31 @@ impl CastServer {
 
     /// Whether a device has asked for the stream yet.
     pub fn connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
+        self.state.connected.load(Ordering::Acquire)
+    }
+
+    /// How much of the stream has been sent to the device, as playing time.
+    pub fn sent(&self) -> Duration {
+        Duration::from_secs_f64(
+            self.state.sent.load(Ordering::Acquire) as f64 / f64::from(self.rate),
+        )
+    }
+
+    /// Tells the stream whether the device is paused (no silence is sent then).
+    pub fn set_paused(&self, paused: bool) {
+        self.state.paused.store(paused, Ordering::Release);
     }
 
     #[cfg(test)]
     pub fn requests(&self) -> Vec<String> {
-        lock(&self.requests).clone()
+        lock(&self.state.requests).clone()
     }
 }
 
 impl Drop for CastServer {
     fn drop(&mut self) {
-        self.generation.store(u64::MAX, Ordering::Release);
-        if let Some(socket) = lock(&self.current).take() {
+        self.state.generation.store(u64::MAX, Ordering::Release);
+        if let Some(socket) = lock(&self.state.current).take() {
             let _ = socket.shutdown(Shutdown::Both);
         }
         // Wakes the listener so its thread ends.
@@ -178,29 +196,41 @@ pub fn wav_header(rate: u32) -> Vec<u8> {
     h
 }
 
-/// Sends the stream until the device goes or `current()` says a newer connection took over.
-/// When the player gives nothing (paused, stopped), silence keeps the device listening.
-fn stream(mut socket: TcpStream, source: &Source, current: impl Fn() -> bool) -> io::Result<()> {
+/// Sends the stream until the device goes or a newer connection (generation) takes over.
+/// When the player gives nothing for a while (stopped, or between stations), silence keeps the
+/// device listening; not while the device is paused.
+fn stream(mut socket: TcpStream, source: &Source, state: &State, mine: u64) -> io::Result<()> {
     socket.set_nodelay(true)?;
     let rate = source.rate();
     let mut head = b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".to_vec();
     head.extend_from_slice(&wav_header(rate));
     socket.write_all(&head)?;
     let tick_frames = (f64::from(rate) * TICK.as_secs_f64()) as usize;
+    let quiet_ticks = (QUIET.as_millis() / TICK.as_millis()) as u32;
     let (mut samples, mut bytes) = (Vec::new(), Vec::new());
-    while current() {
+    // Silence from the start: the device begins playing once its buffer fills.
+    let mut empty = quiet_ticks;
+    while state.generation.load(Ordering::Acquire) == mine {
         thread::sleep(TICK);
         samples.clear();
         source.read(&mut samples);
         bytes.clear();
         if samples.is_empty() {
+            empty = empty.saturating_add(1);
+            if empty < quiet_ticks || state.paused.load(Ordering::Acquire) {
+                continue;
+            }
             bytes.resize(tick_frames * 4, 0);
         } else {
+            empty = 0;
             for &s in &samples {
                 bytes.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
             }
         }
         socket.write_all(&bytes)?;
+        state
+            .sent
+            .fetch_add((bytes.len() / 4) as u64, Ordering::AcqRel);
     }
     Ok(())
 }
@@ -236,6 +266,15 @@ mod tests {
             "silence while nothing plays"
         );
         assert!(server.connected());
+        assert!(server.sent() > Duration::ZERO, "counts what was sent");
+
+        // While the device is paused, nothing is sent.
+        server.set_paused(true);
+        thread::sleep(TICK * 3);
+        let paused_at = server.sent();
+        thread::sleep(TICK * 5);
+        assert_eq!(server.sent(), paused_at);
+        server.set_paused(false);
 
         // A second listener takes over; the first is closed.
         let mut second = open();

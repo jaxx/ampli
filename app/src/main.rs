@@ -12,6 +12,7 @@ mod cast_server;
 mod caster;
 mod cli;
 mod console;
+mod delayed;
 mod discord;
 mod downloads;
 mod gui;

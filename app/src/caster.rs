@@ -14,6 +14,9 @@ use crate::cast_server::CastServer;
 
 /// How long a search listens for answers.
 const SEARCH: Duration = Duration::from_secs(3);
+/// How far behind ampli a device plays until it has said (about what the first device measured
+/// showed: 7.6 s).
+const USUAL_DELAY: Duration = Duration::from_millis(7500);
 
 struct Casting {
     session: CastSession,
@@ -22,6 +25,8 @@ struct Casting {
     live: bool,
     /// What the device was last told: paused or playing.
     paused: bool,
+    /// How far behind ampli the device plays, as measured so far.
+    delay: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -30,6 +35,25 @@ pub struct Caster {
     devices: Arc<Mutex<Option<Vec<Device>>>>,
     searching: Arc<AtomicBool>,
     casting: Option<Casting>,
+}
+
+impl Casting {
+    /// The delay is what was sent less what the device has played. Called every frame;
+    /// reports jitter with the network's timing, so each frame moves the delay only a little
+    /// (about a second to follow a change).
+    fn measure(&mut self) {
+        let (Some(played), true) = (self.session.played(), self.live) else {
+            return;
+        };
+        let Some(now) = self.server.sent().checked_sub(played) else {
+            return;
+        };
+        let now = now.min(Duration::from_secs(30));
+        self.delay = Some(match self.delay {
+            Some(delay) => delay.mul_f64(0.98) + now.mul_f64(0.02),
+            None => now,
+        });
+    }
 }
 
 impl std::fmt::Debug for Caster {
@@ -117,6 +141,7 @@ impl Caster {
             server,
             live: false,
             paused: false,
+            delay: None,
         });
         message
     }
@@ -127,6 +152,12 @@ impl Caster {
         let casting = self.casting.take()?;
         player.set_casting(false);
         Some(casting.session.device.name.clone())
+    }
+
+    /// How far behind ampli the sound is heard while casting: what is shown waits that long.
+    pub fn delay(&self) -> Option<Duration> {
+        let casting = self.casting.as_ref().filter(|c| c.live)?;
+        Some(casting.delay.unwrap_or(USUAL_DELAY))
     }
 
     /// Called every frame: passes pause and play on, and notices the device taking the
@@ -148,8 +179,10 @@ impl Caster {
             casting.live = true;
             message = Some(format!("Casting to {}", casting.session.device.name));
         }
+        casting.measure();
         let paused = player.status().state == PlayState::Paused;
         if casting.live && paused != casting.paused {
+            casting.server.set_paused(paused);
             if paused {
                 casting.session.pause();
             } else {
@@ -223,7 +256,8 @@ mod tests {
             t0.elapsed().as_secs_f32(),
             player.status().position
         );
-        std::thread::sleep(Duration::from_secs(8));
+        run_for(&mut caster, &player, Duration::from_secs(16), t0);
+        let before = caster.delay().unwrap();
 
         player.pause();
         wait("paused on the device", Duration::from_secs(15), || {
@@ -231,17 +265,44 @@ mod tests {
             caster_state(&caster) == CastState::Paused
         });
         eprintln!("{:.1}s paused on the device", t0.elapsed().as_secs_f32());
+        run_for(&mut caster, &player, Duration::from_secs(5), t0);
         player.resume();
         wait("playing again", Duration::from_secs(15), || {
             caster.tick(&player);
             caster_state(&caster) == CastState::Playing
         });
         eprintln!("{:.1}s playing again", t0.elapsed().as_secs_f32());
-        std::thread::sleep(Duration::from_secs(4));
+        run_for(&mut caster, &player, Duration::from_secs(10), t0);
+        let after = caster.delay().unwrap();
+        assert!(
+            after < before + Duration::from_millis(500),
+            "a pause doesn't add to the delay: {before:?} then {after:?}"
+        );
 
         caster.stop(&player);
         assert!(!player.is_casting(), "plays here again");
         eprintln!("{:.1}s stopped casting", t0.elapsed().as_secs_f32());
+    }
+
+    /// Ticks the caster for `long` (as the GUI does each frame), logging the measured delay.
+    fn run_for(caster: &mut Caster, player: &Player, long: Duration, t0: Instant) {
+        let end = Instant::now() + long;
+        let mut next_log = Instant::now();
+        while Instant::now() < end {
+            caster.tick(player);
+            if Instant::now() >= next_log {
+                let c = caster.casting.as_ref().unwrap();
+                eprintln!(
+                    "{:.1}s sent {:.2}s, device at {:?}, delay {:?}",
+                    t0.elapsed().as_secs_f32(),
+                    c.server.sent().as_secs_f32(),
+                    c.session.played().map(|p| p.as_secs_f32()),
+                    caster.delay().map(|d| d.as_secs_f32()),
+                );
+                next_log += Duration::from_secs(2);
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
     }
 
     fn caster_state(caster: &Caster) -> CastState {

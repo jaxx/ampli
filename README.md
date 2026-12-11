@@ -32,7 +32,8 @@ A music player written in Rust that loads classic `.wsz` skins.
   above its tracks and in File info.
 - **Casting** (main menu, "Cast to"): plays on a Chromecast or a TV or speaker with Chromecast built
   in. The device plays what ampli plays, with your EQ, crossfade and volume, gaplessly across tracks;
-  pause, seek and the playlist work as usual. It runs a few seconds behind ampli's display. The first
+  pause, seek and the playlist work as usual. The device plays some seconds later than ampli would;
+  the visualizer, time and lyrics wait for it, so they match what you hear. The first
   time, Windows asks whether ampli may accept connections on your network: allow it, so the device
   can fetch the sound.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open

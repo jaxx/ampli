@@ -366,7 +366,11 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [ ] DLNA through UPnP AVTransport (`SetAVTransportURI`, play/pause/stop, volume)
 - [x] "Cast to >" device menu in the main menu (devices, Stop casting, Look for devices again); since the device
       plays ampli's own output, ampli's transport, volume, EQ and seek work unchanged, and pause is passed on
-- [ ] The visualizer and lyrics are delayed by the measured device latency so they stay in sync with what is heard
+- [x] The visualizer and lyrics are delayed by the measured device latency so they stay in sync with what is heard.
+      The delay is what was sent less the device's reported `currentTime` (asked every 2 s, smoothed); the
+      visualizer, time, title, lyrics and playlist highlight follow it, counted in played samples so pauses
+      hold. Silence only fills gaps longer than 0.3 s and never while the device is paused, so the delay
+      doesn't grow (`app/src/delayed.rs`)
 - [x] Fall back to local output when the device disconnects, is taken over by another app, or fails to play
       (with a message); quitting ampli closes the device's player
 - [ ] Open question: AirPlay (no maintained open Rust implementation yet)
@@ -387,6 +391,8 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
     stream about 2.3 s, playing 1.2 s later; pause and play reach the device in under half a second. The
     receiver first reports IDLE with no reason (before it buffers): only IDLE with a reason ends the session.
     A Samsung TV answers DIAL too but has no Cast port, so the Cast port check keeps it out of the menu
+  - Measured delay with the Telia TV: 7.6 s, the same before and after a 5 s pause. While buffering the device
+    reports `currentTime` 0, so only playing and paused reports are used
 
 #### 7.7 Auto-sync lyrics (proposed 2026-12-11, starts with a test)
 A local speech model listens to the singing and lines the lyrics up with it. No model of ampli's own: a pretrained

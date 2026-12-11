@@ -20,6 +20,7 @@ use ampli_vis::{Analyzer, VisFrame};
 use crate::archive::Archive;
 use crate::browser::{Browser, Outcome, Source};
 use crate::caster::Caster;
+use crate::delayed::{Delayed, Moment};
 use crate::discord::{Activity, DiscordStatus};
 use crate::downloads::Downloads;
 use crate::lyrics::LyricsFinder;
@@ -64,6 +65,10 @@ pub struct Gui {
     lyrics: LyricsFinder,
     /// "Cast to": devices and the cast session.
     caster: Caster,
+    /// What is shown while casting, held back to when it is heard.
+    delayed: Delayed,
+    /// The position last shown (what is heard, while casting).
+    shown_position: Duration,
 }
 
 /// The HTTP client for online services, caching in the config folder's `cache` folder.
@@ -133,6 +138,8 @@ impl Gui {
             progress,
             lyrics: LyricsFinder::new(client, config_dir),
             caster: Caster::default(),
+            delayed: Delayed::new(rate),
+            shown_position: Duration::ZERO,
         };
         gui.rebuild_presets();
         gui.apply_prefs();
@@ -477,7 +484,26 @@ impl Controller for Gui {
         let browser = self.browser.view();
         let rows = self.rows();
         let session = &self.session;
-        let status = session.player.status();
+        let mut status = session.player.status();
+        self.played.clear();
+        session.player.take_played_samples(&mut self.played);
+        // Casting: what is shown follows what the device plays, some seconds later.
+        match self.caster.delay() {
+            Some(delay) if status.state != PlayState::Stopped => {
+                let now = Moment {
+                    track: status.track,
+                    position: status.position,
+                };
+                self.delayed.push(&self.played, now);
+                self.played.clear();
+                if let Some(heard) = self.delayed.heard(delay, &mut self.played) {
+                    status.track = heard.track;
+                    status.position = heard.position;
+                }
+            }
+            _ => self.delayed.clear(),
+        }
+        self.shown_position = status.position;
         let transport = match status.state {
             PlayState::Playing => Transport::Playing,
             PlayState::Paused => Transport::Paused,
@@ -525,8 +551,6 @@ impl Controller for Gui {
         let now = Instant::now();
         let dt = now - self.last_frame;
         self.last_frame = now;
-        self.played.clear();
-        session.player.take_played_samples(&mut self.played);
         let vis = if transport == Transport::Stopped {
             self.analyzer.clear();
             VisFrame::default()
@@ -721,8 +745,8 @@ impl Controller for Gui {
             Action::LyricsResetOffset => self.lyrics.adjust_offset(0),
             Action::LyricsSearchAgain => self.lyrics.search_again(),
             Action::LyricsSyncLine(line) => {
-                let position = self.session.player.status().position;
-                self.lyrics.sync_line(line, position);
+                // The line is clicked when heard: the position shown, not the player's.
+                self.lyrics.sync_line(line, self.shown_position);
             }
 
             // Window actions are handled by the UI.

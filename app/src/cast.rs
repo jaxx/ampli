@@ -309,12 +309,21 @@ enum Request {
     Stop,
 }
 
+/// What the session thread reports.
+#[derive(Debug)]
+struct Shared {
+    state: CastState,
+    /// How far the device has played the stream (`currentTime`), when it said so, and whether
+    /// it is moving on (playing, not paused or buffering).
+    played: Option<(Duration, Instant, bool)>,
+}
+
 /// A connection to a device that plays ampli's stream; ends when dropped.
 #[derive(Debug)]
 pub struct CastSession {
     pub device: Device,
     requests: Sender<Request>,
-    state: Arc<Mutex<CastState>>,
+    shared: Arc<Mutex<Shared>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -324,29 +333,38 @@ impl CastSession {
     /// `title` shows on the device.
     pub fn start(device: Device, stream_port: u16, title: String) -> CastSession {
         let (requests, rx) = mpsc::channel();
-        let state = Arc::new(Mutex::new(CastState::Connecting));
-        let shared = Arc::clone(&state);
+        let shared = Arc::new(Mutex::new(Shared {
+            state: CastState::Connecting,
+            played: None,
+        }));
+        let mine = Arc::clone(&shared);
         let address = device.address;
         let thread = thread::Builder::new()
             .name("cast".into())
             .spawn(move || {
-                let end = match run(address, stream_port, &title, &rx, &shared) {
+                let end = match run(address, stream_port, &title, &rx, &mine) {
                     Ok(()) => None,
                     Err(e) => Some(e.to_string()),
                 };
-                *lock(&shared) = CastState::Ended(end);
+                lock(&mine).state = CastState::Ended(end);
             })
             .ok();
         CastSession {
             device,
             requests,
-            state,
+            shared,
             thread,
         }
     }
 
     pub fn state(&self) -> CastState {
-        lock(&self.state).clone()
+        lock(&self.shared).state.clone()
+    }
+
+    /// How far into the stream the device is now, by its last report.
+    pub fn played(&self) -> Option<Duration> {
+        let (at, when, moving) = lock(&self.shared).played?;
+        Some(if moving { at + when.elapsed() } else { at })
     }
 
     pub fn pause(&self) {
@@ -376,7 +394,7 @@ fn run(
     stream_port: u16,
     title: &str,
     requests: &Receiver<Request>,
-    state: &Mutex<CastState>,
+    shared: &Mutex<Shared>,
 ) -> io::Result<()> {
     let mut c = Connection::open(address)?;
     c.send("receiver-0", NS_CONNECTION, json!({"type": "CONNECT"}))?;
@@ -421,6 +439,7 @@ fn run(
         .set_read_timeout(Some(Duration::from_millis(200)))?;
     let mut media_session: Option<u64> = None;
     let mut last_ping = Instant::now();
+    let mut last_status = Instant::now();
     loop {
         // Requests from ampli.
         loop {
@@ -454,6 +473,17 @@ fn run(
             c.send("receiver-0", NS_HEARTBEAT, json!({"type": "PING"}))?;
             last_ping = Instant::now();
         }
+        // The device's position, now and then, to measure how far behind ampli it plays.
+        if let Some(id) = media_session
+            && last_status.elapsed() > Duration::from_secs(2)
+        {
+            c.send(
+                &transport,
+                NS_MEDIA,
+                json!({"type": "GET_STATUS", "mediaSessionId": id}),
+            )?;
+            last_status = Instant::now();
+        }
         let Some((namespace, payload)) = c.receive()? else {
             continue;
         };
@@ -469,9 +499,22 @@ fn run(
                     if let Some(id) = entry["mediaSessionId"].as_u64() {
                         media_session = Some(id);
                     }
-                    match entry["playerState"].as_str() {
-                        Some("PLAYING" | "BUFFERING") => *lock(state) = CastState::Playing,
-                        Some("PAUSED") => *lock(state) = CastState::Paused,
+                    let player = entry["playerState"].as_str();
+                    // While buffering the device says 0: only playing and paused positions count.
+                    if matches!(player, Some("PLAYING" | "PAUSED"))
+                        && let Some(at) = entry["currentTime"]
+                            .as_f64()
+                            .filter(|t| t.is_finite() && *t >= 0.0)
+                    {
+                        lock(shared).played = Some((
+                            Duration::from_secs_f64(at),
+                            Instant::now(),
+                            player == Some("PLAYING"),
+                        ));
+                    }
+                    match player {
+                        Some("PLAYING" | "BUFFERING") => lock(shared).state = CastState::Playing,
+                        Some("PAUSED") => lock(shared).state = CastState::Paused,
                         // IDLE without a reason comes first, before buffering starts.
                         Some("IDLE") if entry["idleReason"].is_string() => {
                             let reason = entry["idleReason"].as_str().unwrap_or_default();
