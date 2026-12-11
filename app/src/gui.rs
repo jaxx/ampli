@@ -17,6 +17,7 @@ use ampli_ui::{
 };
 use ampli_vis::{Analyzer, VisFrame};
 
+use crate::archive::Archive;
 use crate::browser::{Browser, Outcome, Source};
 use crate::discord::{Activity, DiscordStatus};
 use crate::downloads::Downloads;
@@ -78,6 +79,7 @@ fn online_sources(config_dir: Option<&Path>, podcasts: &Arc<Podcasts>) -> Vec<Ar
     vec![
         Arc::new(RadioBrowser::new(favorites)),
         Arc::clone(podcasts) as Arc<dyn Source>,
+        Arc::new(Archive::default()),
     ]
 }
 
@@ -298,7 +300,12 @@ impl Gui {
             Some(Origin::Radio { .. }) => text.push_str("\nFrom: Radio Browser"),
             Some(Origin::Podcast { feed, .. }) => text.push_str(&format!("\nPodcast feed: {feed}")),
             Some(Origin::Archive { item }) => {
-                text.push_str(&format!("\nFrom: Internet Archive ({item})"));
+                text.push_str(&format!(
+                    "\nFrom: Internet Archive (https://archive.org/details/{item})"
+                ));
+                if let Some(license) = Archive::cached_license(self.browser.client(), item) {
+                    text.push_str(&format!("\nLicense: {license}"));
+                }
             }
             None => {}
         }

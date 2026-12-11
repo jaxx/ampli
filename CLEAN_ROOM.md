@@ -51,5 +51,6 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-11 | Discord IPC framing, handshake, `SET_ACTIVITY` and the activity object (`app/src/discord.rs`) | Public developer docs, `docs.discord.com` (RPC topic, Activity object) |
 | 2026-12-11 | RSS 2.0 enclosures, iTunes podcast tags (`itunes:duration`, `itunes:image`), OPML 2.0 subscription lists (`app/src/podcasts.rs`) | Public specifications (RSS 2.0, Apple's podcast RSS requirements, OPML 2.0) |
 | 2026-12-11 | HTTP `Range` requests for seeking in web audio files (`ampli-audio/src/stream.rs`) | RFC 9110 |
+| 2026-12-11 | Internet Archive advanced search (`advancedsearch.php`) and metadata (`/metadata/{id}`) APIs, file fields (`source`, `original`, `format`, `length`), `/download/` and `/services/img/` addresses (`app/src/archive.rs`) | The Internet Archive's public API documentation and its JSON answers |
 | 2026-12-11 | iTunes Search API: `/search` and `/lookup` for podcasts, result fields (`app/src/podcasts.rs`) | Apple's public iTunes Search API documentation |
 | 2026-12-11 | Podcasts tab, subscriptions, episode lists, episode progress and "new episodes" | Original |

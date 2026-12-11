@@ -5,6 +5,7 @@
 // `console.rs` for how release builds still print and run `--cli`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive;
 mod browser;
 mod cli;
 mod console;

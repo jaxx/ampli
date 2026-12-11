@@ -325,12 +325,21 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [x] Episodes play through the normal player; crossfade is skipped for them (as for all web audio)
 
 #### 7.4 Internet Archive
-- [ ] Search audio items through the Archive's advanced-search API; collections as starting points (the Live Music
-      Archive `etree`, `audio`, `netlabels`); sort by downloads/date
-- [ ] Open an item through the metadata API: list its tracks, pick the best audio file per track
-      (FLAC → Ogg → VBR MP3), add the whole item as a playlist with track titles from the metadata
-- [ ] Show the item's license/rights field in the info dialog
-- [ ] Polite use: User-Agent, paging, no bulk crawling
+- [x] Archive tab: search audio items through the advanced-search API (audio and concert media types), most
+      downloaded first, 50 at a time with "More results"; starting points: Live Music Archive, Grateful Dead,
+      Netlabels, LibriVox audiobooks, Old time radio. Band and label collections among results open as
+      lists of their items
+- [x] Open an item through the metadata API: its files are grouped by the upload they come from (copies of
+      copies too), the best playable one per track is picked (FLAC → Ogg Vorbis → VBR MP3 → other MP3 → WAVE;
+      Shorten uploads play through their copies), in file name order with numbers by value (disc 1 before
+      disc 2). Title, artist, album and length come from the metadata; Play on an item adds all of it
+- [x] The item's license (`licenseurl`, else `rights`) heads its track list and shows in File info (read
+      from the cache, so the dialog never waits); "Open item page" in the right-click menu
+- [x] Polite use: ampli's User-Agent, 50 results a page, searches cached 10 minutes and items a day, nothing
+      fetched ahead
+- [x] Web files start with fewer requests: the stream keeps the first 512 KB as read and fetches the last
+      256 KB once, and short jumps ahead read through, so an Ogg file (whose reader looks at the last page,
+      more than once) needs two requests instead of five
 
 #### 7.5 Discord status
 - [x] Rich Presence over Discord's local IPC, spoken by ampli itself (`app/src/discord.rs`, no extra crates):

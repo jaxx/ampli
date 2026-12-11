@@ -26,6 +26,10 @@ A music player written in Rust that loads classic `.wsz` skins.
   episodes" lists what you haven't heard. Right-click below the list to import or export your
   subscriptions as OPML, the format other podcast apps use. An episode's menu downloads it for
   listening offline (deleted once heard to the end) and opens its web page for the show notes.
+- **Internet Archive** (Archive tab of the browser): search its audio, or start from the Live Music
+  Archive, netlabels, LibriVox audiobooks or old time radio. Opening an item lists its tracks in the
+  best format it has (FLAC, Ogg or MP3); Play adds a whole concert or album. The item's license shows
+  above its tracks and in File info.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
   [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
   there (on the radio: click the line you hear to sync it), and nudge the timing with -/+.

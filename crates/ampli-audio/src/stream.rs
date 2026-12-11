@@ -181,13 +181,12 @@ fn run(
     let seekable = connection.length.is_some();
     let source: Box<dyn MediaSource> = match connection.length {
         // A file on a server that serves parts of it: read like a local file.
-        Some(length) => Box::new(RangeSource {
-            url: connection.url,
+        Some(length) => Box::new(RangeSource::new(
+            connection.url,
             length,
-            position: 0,
-            reader: Mutex::new(Some(connection.reader)),
-            cancel: Arc::clone(cancel),
-        }),
+            connection.reader,
+            Arc::clone(cancel),
+        )),
         None => {
             let reader = CancellableReader {
                 inner: connection.reader,
@@ -434,18 +433,55 @@ impl Read for CancellableReader {
 /// A file on a web server, read like a local one: a seek opens the file again from there
 /// with an HTTP `Range` request. Lives on the stream thread, so waiting never holds up the
 /// engine.
+///
+/// Each request costs a connection (most of a second to a far server), and decoders jump
+/// around while they look at a file: Ogg's reads the last page for the length and goes back
+/// to the start, more than once. So the start of the file is kept as it is read, the end is
+/// fetched once when wanted, and short jumps forward read through instead of reconnecting.
 struct RangeSource {
     url: String,
     length: u64,
+    /// Where the decoder reads next.
     position: u64,
-    /// The open response, reading from `position`; None after a seek.
-    reader: Mutex<Option<Box<dyn Read + Send>>>,
+    agent: ureq::Agent,
+    /// The open response and the file position it reads next.
+    reader: Mutex<Option<(Box<dyn Read + Send>, u64)>>,
+    /// The file's first bytes, as read through `reader` from the start.
+    head: Vec<u8>,
+    /// The file's last bytes, from the position given, once something asked for them.
+    tail: Option<(u64, Vec<u8>)>,
     cancel: Arc<AtomicBool>,
 }
 
+/// How much of the start of a file is kept.
+const RANGE_HEAD: usize = 512 * 1024;
+/// How much of the end is fetched at once.
+const RANGE_TAIL: u64 = 256 * 1024;
+/// How far ahead a seek still reads through the open response.
+const RANGE_SKIP: u64 = 256 * 1024;
+
 impl RangeSource {
+    fn new(
+        url: String,
+        length: u64,
+        reader: Box<dyn Read + Send>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
+        RangeSource {
+            url,
+            length,
+            position: 0,
+            agent: ampli_net::agent(),
+            reader: Mutex::new(Some((reader, 0))),
+            head: Vec::new(),
+            tail: None,
+            cancel,
+        }
+    }
+
     fn open_at(&self, position: u64) -> io::Result<Box<dyn Read + Send>> {
-        let response = ampli_net::agent()
+        let response = self
+            .agent
             .get(&self.url)
             .header("Range", format!("bytes={position}-"))
             .call()
@@ -458,6 +494,61 @@ impl RangeSource {
         }
         Ok(Box::new(response.into_body().into_reader()))
     }
+
+    /// Reads from the open response, keeping what belongs to the head.
+    fn read_response(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let slot = self.reader.get_mut().unwrap_or_else(|p| p.into_inner());
+        let Some((reader, at)) = slot.as_mut() else {
+            return Ok(0);
+        };
+        let n = reader.read(buf)?;
+        if *at == self.head.len() as u64 && self.head.len() < RANGE_HEAD {
+            let keep = n.min(RANGE_HEAD - self.head.len());
+            self.head.extend_from_slice(&buf[..keep]);
+        }
+        *at += n as u64;
+        Ok(n)
+    }
+
+    /// Makes the open response read from `position`: reading through a short distance, or
+    /// opening the file there.
+    fn reach(&mut self, position: u64) -> io::Result<()> {
+        let at = self
+            .reader
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|(_, at)| *at);
+        if let Some(at) = at
+            && position >= at
+            && position - at <= RANGE_SKIP
+        {
+            let mut scratch = [0u8; 16 * 1024];
+            let mut left = position - at;
+            while left > 0 {
+                let want = scratch.len().min(left as usize);
+                let n = self.read_response(&mut scratch[..want])?;
+                if n == 0 {
+                    break;
+                }
+                left -= n as u64;
+            }
+            if left == 0 {
+                return Ok(());
+            }
+        }
+        let reader = self.open_at(position)?;
+        *self.reader.get_mut().unwrap_or_else(|p| p.into_inner()) = Some((reader, position));
+        Ok(())
+    }
+}
+
+/// Copies from `data` (which starts at file position `start`) at `position`.
+fn copy_from(data: &[u8], start: u64, position: u64, buf: &mut [u8]) -> usize {
+    let from = (position - start) as usize;
+    let n = buf.len().min(data.len().saturating_sub(from));
+    buf[..n].copy_from_slice(&data[from..from + n]);
+    n
 }
 
 impl Read for RangeSource {
@@ -465,20 +556,44 @@ impl Read for RangeSource {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(io::Error::other("stopped"));
         }
-        if self.position >= self.length {
+        if self.position >= self.length || buf.is_empty() {
             return Ok(0);
         }
-        let open = self
+        let position = self.position;
+        let reader_at = self
             .reader
             .get_mut()
             .unwrap_or_else(|p| p.into_inner())
-            .is_some();
-        if !open {
-            let reader = self.open_at(self.position)?;
-            *self.reader.get_mut().unwrap_or_else(|p| p.into_inner()) = Some(reader);
-        }
-        let reader = self.reader.get_mut().unwrap_or_else(|p| p.into_inner());
-        let n = reader.as_mut().map_or(Ok(0), |r| r.read(buf))?;
+            .as_ref()
+            .map(|(_, at)| *at);
+        let n = if position < self.head.len() as u64 && reader_at != Some(position) {
+            copy_from(&self.head, 0, position, buf)
+        } else if let Some((start, data)) = &self.tail
+            && position >= *start
+        {
+            copy_from(data, *start, position, buf)
+        } else if reader_at != Some(position)
+            && position >= self.length.saturating_sub(RANGE_TAIL)
+            && reader_at.is_none_or(|at| position < at || position - at > RANGE_SKIP)
+        {
+            // The end of the file, wanted from elsewhere: fetch it all once.
+            let start = self
+                .length
+                .saturating_sub(RANGE_TAIL)
+                .max(self.head.len() as u64);
+            let mut data = Vec::new();
+            self.open_at(start)?
+                .take(self.length - start)
+                .read_to_end(&mut data)?;
+            let n = copy_from(&data, start, position, buf);
+            self.tail = Some((start, data));
+            n
+        } else {
+            if reader_at != Some(position) {
+                self.reach(position)?;
+            }
+            self.read_response(buf)?
+        };
         self.position += n as u64;
         Ok(n)
     }
@@ -492,10 +607,8 @@ impl Seek for RangeSource {
             SeekFrom::Current(d) => self.position.checked_add_signed(d),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
-        if target != self.position {
-            self.position = target;
-            *self.reader.get_mut().unwrap_or_else(|p| p.into_inner()) = None;
-        }
+        // The open response stays: reading may come back to where it is.
+        self.position = target;
         Ok(target)
     }
 }
@@ -683,30 +796,35 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let ranges = Arc::new(Mutex::new(Vec::new()));
         let asked = Arc::clone(&ranges);
+        let body = Arc::new(body);
         thread::spawn(move || {
             for socket in listener.incoming() {
                 let Ok(mut socket) = socket else { return };
-                let mut request = [0u8; 2048];
-                let n = socket.read(&mut request).unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..n]).to_ascii_lowercase();
-                let from = request
-                    .lines()
-                    .find_map(|l| l.strip_prefix("range: bytes="))
-                    .and_then(|r| r.trim().trim_end_matches('-').parse::<usize>().ok());
-                asked.lock().unwrap().push(from.unwrap_or(0));
-                let len = body.len();
-                let head = match from {
-                    Some(from) => format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        len - 1,
-                        len - from
-                    ),
-                    None => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
-                    ),
-                };
-                let _ = socket.write_all(head.as_bytes());
-                let _ = socket.write_all(&body[from.unwrap_or(0).min(len)..]);
+                // A connection each, as real servers do: one left unread mustn't hold up the next.
+                let (asked, body) = (Arc::clone(&asked), Arc::clone(&body));
+                thread::spawn(move || {
+                    let mut request = [0u8; 2048];
+                    let n = socket.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..n]).to_ascii_lowercase();
+                    let from = request
+                        .lines()
+                        .find_map(|l| l.strip_prefix("range: bytes="))
+                        .and_then(|r| r.trim().trim_end_matches('-').parse::<usize>().ok());
+                    asked.lock().unwrap().push(from.unwrap_or(0));
+                    let len = body.len();
+                    let head = match from {
+                        Some(from) => format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            len - 1,
+                            len - from
+                        ),
+                        None => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                        ),
+                    };
+                    let _ = socket.write_all(head.as_bytes());
+                    let _ = socket.write_all(&body[from.unwrap_or(0).min(len)..]);
+                });
             }
         });
         (format!("http://{address}/episode.wav"), ranges)
@@ -773,10 +891,44 @@ mod tests {
             (heard - (5.0 - at)).abs() < 0.01,
             "from {at} to the end: {heard}"
         );
-        // The whole file first, then parts for the seeks.
+        // The whole file first; this small file is kept as it is read, so the seeks need no
+        // more requests.
         let ranges = ranges.lock().unwrap();
-        assert_eq!(ranges[0], 0);
-        assert!(ranges.len() >= 3, "{ranges:?}");
+        assert_eq!(*ranges, [0]);
+    }
+
+    #[test]
+    fn a_web_file_is_read_with_few_requests() {
+        let body: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let (url, ranges) = serve_file(body.clone());
+        let response = ampli_net::agent().get(&url).call().unwrap();
+        let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
+        let mut source = RangeSource::new(url, body.len() as u64, reader, Arc::default());
+        let read_at = |source: &mut RangeSource, at: u64, len: usize| {
+            source.seek(SeekFrom::Start(at)).unwrap();
+            let mut got = vec![0u8; len];
+            source.read_exact(&mut got).unwrap();
+            assert_eq!(got, body[at as usize..at as usize + len], "at {at}");
+        };
+        // What the Ogg reader does: the start, the last page, the start again, the end again,
+        // then on from just after the headers.
+        read_at(&mut source, 0, 40_000);
+        read_at(&mut source, 2_999_840, 160);
+        read_at(&mut source, 0, 1_000);
+        read_at(&mut source, 2_934_000, 60_000);
+        read_at(&mut source, 4_428, 100_000);
+        assert_eq!(*ranges.lock().unwrap(), [0, 3_000_000 - 256 * 1024]);
+        // A short jump ahead reads through; a long one, or back past the kept start, asks.
+        read_at(&mut source, 200_000, 1_000);
+        assert_eq!(ranges.lock().unwrap().len(), 2);
+        read_at(&mut source, 1_500_000, 1_000);
+        read_at(&mut source, 600_000, 1_000);
+        assert_eq!(ranges.lock().unwrap()[2..], [1_500_000, 600_000]);
+        // Reading to the end.
+        source.seek(SeekFrom::Start(2_999_990)).unwrap();
+        let mut rest = Vec::new();
+        source.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, body[2_999_990..]);
     }
 
     /// Serves one ICY response on a local port: audio with a metadata block every 16000 bytes
