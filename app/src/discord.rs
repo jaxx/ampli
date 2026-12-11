@@ -268,16 +268,15 @@ fn socket_paths() -> Vec<std::path::PathBuf> {
         .map(Into::into)
         .collect();
     dirs.push("/tmp".into());
-    let packaged = ["", "app/com.discordapp.Discord", "snap.discord"];
-    (0..10)
-        .flat_map(|i| {
-            dirs.iter().flat_map(move |dir| {
-                packaged
-                    .iter()
-                    .map(move |sub| dir.join(sub).join(format!("discord-ipc-{i}")))
-            })
-        })
-        .collect()
+    let mut paths = Vec::new();
+    for i in 0..10 {
+        for dir in &dirs {
+            for sub in ["", "app/com.discordapp.Discord", "snap.discord"] {
+                paths.push(dir.join(sub).join(format!("discord-ipc-{i}")));
+            }
+        }
+    }
+    paths
 }
 
 #[cfg(windows)]
