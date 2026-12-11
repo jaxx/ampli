@@ -329,8 +329,31 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [ ] Fall back to local output when the device disconnects
 - [ ] Open question: AirPlay (no maintained open Rust implementation yet)
 
+#### 7.7 Auto-sync lyrics (proposed 2026-12-11, starts with a test)
+A local speech model listens to the singing and lines the lyrics up with it. No model of ampli's own: a pretrained
+open one, run on the user's computer. Nothing is sent anywhere.
+- [ ] **Test first, outside ampli.** Run whisper.cpp (OpenAI Whisper, MIT) on about ten songs: English and
+      Estonian, radio recordings and files, with and without lyrics on LRCLIB. Measure how often the right line
+      is found, how close the timing is, and the CPU time per 20 s of audio, for the "tiny" and "base" models,
+      and with and without separating the vocals first. Write the results here, then decide whether to build
+- [ ] **Radio auto-sync** (the biggest win): after a title change or tuning in, listen to 10–20 s, recognize the
+      words, find them in the lyrics, and set the song's start. Replaces clicking the line being sung, and also
+      covers station delay and radio edits. Clicking stays as the manual fallback
+- [ ] **Timing for plain lyrics**: when only unsynced lyrics are found, align them to the file once in the
+      background and keep the result as `.lrc` in the lyrics folder
+- [ ] **Word-by-word highlighting**: the alignment gives word times; the window fills the current line word by
+      word (also for enhanced LRC with `<mm:ss.xx>` word times, which the parser now strips)
+- [ ] **Optional and off by default**: a preferences switch; the model (75–150 MB) is downloaded only when it is
+      switched on, never bundled; short bursts of work, not continuous listening
+- [ ] Engine choice: whisper.cpp through `whisper-rs` (C++ build on all three systems) or ONNX Runtime through
+      `ort` (prebuilt native library); a CTC forced aligner (wav2vec2) is the alternative to Whisper if
+      recognizing sung words proves too unreliable. Model licenses must allow use in ampli (no non-commercial
+      ones, such as Meta's MMS)
+- Risks: singing over loud instruments is far harder than speech; Estonian is weaker than English in small
+  models; vocal separation (e.g. Demucs, MIT) helps accuracy but costs much more CPU
+
 **Suggested order:** 7.0 → 7.1 (quick win, reuses the stream player) → 7.2 → 7.5 (small) → 7.3 → 7.4 → 7.6
-(the largest, needs real devices to test).
+(the largest, needs real devices to test). 7.7 can start any time with its test; it builds on 7.2.
 
 ---
 
