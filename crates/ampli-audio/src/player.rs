@@ -358,6 +358,10 @@ struct Active {
     info: Arc<TrackInfo>,
     /// ReplayGain, linear.
     gain: f32,
+    /// A stream: whether its audio arrived, and where it starts (after a seek before it
+    /// started). Files have started.
+    started: bool,
+    stream_offset: Duration,
 }
 
 enum Source {
@@ -371,6 +375,7 @@ enum Step {
     End,
     Failed(String),
     StreamStarted(TrackInfo),
+    StreamSeeked(Duration),
     StreamTitle(String),
     /// A stream has nothing yet.
     Waiting,
@@ -572,6 +577,7 @@ impl Engine {
             }
             Source::Stream(_) => (Arc::new(TrackInfo::default()), 1.0),
         };
+        let started = matches!(source, Source::File(_));
         self.active = Some(Active {
             id,
             location,
@@ -579,6 +585,8 @@ impl Engine {
             resampler: None,
             info,
             gain,
+            started,
+            stream_offset: Duration::ZERO,
         });
     }
 
@@ -597,10 +605,43 @@ impl Engine {
         let audible = lock(&self.timeline)
             .current(consumed)
             .and_then(|s| s.track.clone());
+        // A stream seeks on its own thread. One still connecting (nothing of it audible yet)
+        // takes the seek as where to start: resuming an episode.
+        if let Some(active) = &self.active
+            && matches!(active.source, Source::Stream(_))
+        {
+            let playing = audible.as_ref().is_some_and(|a| a.id == active.id);
+            let connecting = audible.is_none() && !active.started;
+            if !(connecting || playing && active.info.duration.is_some()) {
+                return;
+            }
+            if playing {
+                self.flush();
+                // While it buffers, it is still the track playing, at the new place; the
+                // segment is replaced when the audio from there arrives.
+                if let Some(active) = &self.active {
+                    let track = SegmentTrack {
+                        id: active.id,
+                        location: active.location.clone(),
+                        offset: to,
+                        info: Arc::clone(&active.info),
+                    };
+                    self.push_segment(Some(track));
+                }
+            }
+            if let Some(Active {
+                source: Source::Stream(stream),
+                ..
+            }) = &mut self.active
+            {
+                stream.seek(to);
+            }
+            return;
+        }
         let Some(audible) = audible else {
             return;
         };
-        // Streams can't seek.
+        // Live streams can't seek.
         let Location::File(path) = &audible.location else {
             return;
         };
@@ -619,6 +660,8 @@ impl Engine {
                         resampler: None,
                         gain: self.replay_gain.gain(&audible.info.replay_gain),
                         info: Arc::clone(&audible.info),
+                        started: true,
+                        stream_offset: Duration::ZERO,
                     });
                 }
                 Err(error) => {
@@ -688,6 +731,7 @@ impl Engine {
             Source::Stream(stream) => match stream.poll() {
                 None => Step::Waiting,
                 Some(StreamMessage::Started(info)) => Step::StreamStarted(info),
+                Some(StreamMessage::Seeked(at)) => Step::StreamSeeked(at),
                 Some(StreamMessage::Chunk(spec, samples)) => {
                     self.native = samples;
                     Step::Chunk(spec)
@@ -710,10 +754,24 @@ impl Engine {
                 let track = SegmentTrack {
                     id,
                     location: active.location.clone(),
-                    offset: Duration::ZERO,
+                    offset: active.stream_offset,
                     info,
                 };
+                active.started = true;
                 self.push_segment(Some(track));
+            }
+            Step::StreamSeeked(at) => {
+                active.stream_offset = at;
+                // Playing already: its audio continues from here.
+                if active.started {
+                    let track = SegmentTrack {
+                        id,
+                        location: active.location.clone(),
+                        offset: at,
+                        info: Arc::clone(&active.info),
+                    };
+                    self.push_segment(Some(track));
+                }
             }
             Step::StreamTitle(title) => self.titles.push_back((self.queued_frames, id, title)),
             Step::Waiting => return false,

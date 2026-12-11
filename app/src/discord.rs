@@ -781,7 +781,14 @@ mod tests {
         let mut track = Track::new(Location::File("/m/x.flac".into()));
         track.artist = Some("ampli".into());
         track.title = Some("Test".into());
-        let activity = Activity::new(&track, Duration::ZERO, Some(Duration::from_secs(15)), false, SystemTime::now(), None);
+        let activity = Activity::new(
+            &track,
+            Duration::ZERO,
+            Some(Duration::from_secs(15)),
+            false,
+            SystemTime::now(),
+            None,
+        );
         let command = json!({"cmd": "SET_ACTIVITY", "args": {"pid": std::process::id(), "activity": activity.to_json()}, "nonce": "1"});
         write_frame(&mut conn, OP_FRAME, &command).unwrap();
         eprintln!("answer: {}", read_answer(&mut conn).unwrap());

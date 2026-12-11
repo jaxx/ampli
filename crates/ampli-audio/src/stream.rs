@@ -6,14 +6,16 @@
 //! hiccups.
 
 use std::collections::VecDeque;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::{MediaSourceStream, ReadOnlySource};
+use symphonia::core::io::{MediaSource, MediaSourceStream, ReadOnlySource};
+use ureq::ResponseExt;
 
 use crate::AudioError;
 use crate::decoder::{ChunkSpec, Decoder, TrackInfo};
@@ -39,12 +41,18 @@ pub(crate) enum StreamMessage {
     Title(String),
     End,
     Failed(String),
+    /// A seek was carried out: the audio that follows starts here.
+    Seeked(Duration),
 }
 
 /// The engine's end of a stream.
 #[derive(Debug)]
 pub(crate) struct Stream {
     rx: Receiver<StreamMessage>,
+    /// Seek requests for the thread.
+    seeks: Sender<Duration>,
+    /// Seeks asked for and not carried out yet: until then, what arrives is from before them.
+    pending_seeks: usize,
     cancel: Arc<AtomicBool>,
     /// Messages collected while buffering.
     ready: VecDeque<StreamMessage>,
@@ -56,13 +64,14 @@ impl Stream {
     /// Starts connecting to `url` in the background.
     pub fn open(url: &str) -> Stream {
         let (tx, rx) = crossbeam_channel::bounded(CHANNEL_CHUNKS);
+        let (seeks, seek_requests) = crossbeam_channel::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancel);
         let url = url.to_owned();
         let spawned = thread::Builder::new()
             .name("ampli-stream".into())
             .spawn(move || {
-                if let Err(e) = run(&url, &tx, &thread_cancel)
+                if let Err(e) = run(&url, &tx, &seek_requests, &thread_cancel)
                     && !thread_cancel.load(Ordering::Relaxed)
                 {
                     let _ = tx.send(StreamMessage::Failed(e.to_string()));
@@ -70,6 +79,8 @@ impl Stream {
             });
         let mut stream = Stream {
             rx,
+            seeks,
+            pending_seeks: 0,
             cancel,
             ready: VecDeque::new(),
             buffering: true,
@@ -82,6 +93,19 @@ impl Stream {
             stream.buffering = false;
         }
         stream
+    }
+
+    /// Asks the thread to seek to `to` (a stream that turns out not to be seekable stays
+    /// where it is). What was received before is dropped, and the stream buffers again;
+    /// [`StreamMessage::Seeked`] says where the audio after it starts.
+    pub fn seek(&mut self, to: Duration) {
+        if self.seeks.send(to).is_ok() {
+            self.pending_seeks += 1;
+            self.ready
+                .retain(|m| matches!(m, StreamMessage::Started(_) | StreamMessage::Failed(_)));
+            self.buffering = true;
+            self.buffered_seconds = 0.0;
+        }
     }
 
     /// The next message, or `None` if there is nothing to do yet.
@@ -104,6 +128,20 @@ impl Stream {
                     continue;
                 }
             };
+            if self.pending_seeks > 0 {
+                match message {
+                    StreamMessage::Seeked(_) => {
+                        self.pending_seeks -= 1;
+                        if self.pending_seeks > 0 {
+                            continue;
+                        }
+                    }
+                    // Still true after the seek.
+                    StreamMessage::Started(_) | StreamMessage::Failed(_) => {}
+                    // Audio and titles from before the seek.
+                    _ => continue,
+                }
+            }
             if !self.buffering {
                 return Some(message);
             }
@@ -133,30 +171,66 @@ impl Drop for Stream {
 }
 
 /// The stream thread: connect, probe, decode until the end or until cancelled.
-fn run(url: &str, tx: &Sender<StreamMessage>, cancel: &Arc<AtomicBool>) -> Result<(), AudioError> {
+fn run(
+    url: &str,
+    tx: &Sender<StreamMessage>,
+    seeks: &Receiver<Duration>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), AudioError> {
     let connection = connect(url, 0)?;
-    let reader = CancellableReader {
-        inner: connection.reader,
-        cancel: Arc::clone(cancel),
+    let seekable = connection.length.is_some();
+    let source: Box<dyn MediaSource> = match connection.length {
+        // A file on a server that serves parts of it: read like a local file.
+        Some(length) => Box::new(RangeSource {
+            url: connection.url,
+            length,
+            position: 0,
+            reader: Mutex::new(Some(connection.reader)),
+            cancel: Arc::clone(cancel),
+        }),
+        None => {
+            let reader = CancellableReader {
+                inner: connection.reader,
+                cancel: Arc::clone(cancel),
+            };
+            let reader: Box<dyn Read + Send> = match connection.metaint {
+                Some(interval) => Box::new(IcyReader::new(reader, interval, tx.clone())),
+                None => Box::new(reader),
+            };
+            // symphonia wants a Sync source; the reader only ever lives on this thread.
+            Box::new(ReadOnlySource::new(SyncReader(Mutex::new(reader))))
+        }
     };
-    let reader: Box<dyn Read + Send> = match connection.metaint {
-        Some(interval) => Box::new(IcyReader::new(reader, interval, tx.clone())),
-        None => Box::new(reader),
-    };
-    // symphonia wants a Sync source; the reader only ever lives on this thread.
-    let source = ReadOnlySource::new(SyncReader(Mutex::new(reader)));
-    let mss = MediaSourceStream::new(Box::new(source), Default::default());
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut decoder = Decoder::from_source(mss, &connection.hint)?;
     let mut info = decoder.info().clone();
     info.title = connection.name.or(info.title);
-    info.bitrate_kbps = connection.bitrate_kbps;
-    info.duration = None;
+    info.bitrate_kbps = connection.bitrate_kbps.or(info.bitrate_kbps);
+    if !seekable {
+        info.duration = None;
+    }
 
     let mut started = false;
     let mut samples = Vec::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
+        }
+        // Only the latest of several seeks matters.
+        if let Some(to) = seeks.try_iter().last() {
+            let at = if seekable {
+                match decoder.seek(to) {
+                    Ok(at) => at,
+                    // Past the end: the stream ends (the engine reads the closed channel as
+                    // the end).
+                    Err(_) => return Ok(()),
+                }
+            } else {
+                Duration::ZERO
+            };
+            if tx.send(StreamMessage::Seeked(at)).is_err() {
+                return Ok(());
+            }
         }
         let message = match decoder.next_chunk(&mut samples)? {
             Some(spec) => {
@@ -174,8 +248,37 @@ fn run(url: &str, tx: &Sender<StreamMessage>, cancel: &Arc<AtomicBool>) -> Resul
             None => return Err(AudioError::EmptyStream),
         };
         let end = matches!(message, StreamMessage::End);
-        if tx.send(message).is_err() || end {
+        if tx.send(message).is_err() || end && !seekable {
             return Ok(());
+        }
+        // A file decoded to its end may still be sought back into (all of it is buffered
+        // near the end): wait for that until the stream is dropped.
+        if end {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                match seeks.recv_timeout(Duration::from_millis(100)) {
+                    Ok(to) => {
+                        let to = seeks.try_iter().last().unwrap_or(to);
+                        let Ok(at) = decoder.seek(to) else {
+                            // Past the end: it stays ended.
+                            if tx.send(StreamMessage::Seeked(to)).is_err()
+                                || tx.send(StreamMessage::End).is_err()
+                            {
+                                return Ok(());
+                            }
+                            continue;
+                        };
+                        if tx.send(StreamMessage::Seeked(at)).is_err() {
+                            return Ok(());
+                        }
+                        break;
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            }
         }
     }
 }
@@ -183,6 +286,10 @@ fn run(url: &str, tx: &Sender<StreamMessage>, cancel: &Arc<AtomicBool>) -> Resul
 /// An open HTTP response carrying audio.
 struct Connection {
     reader: Box<dyn Read + Send>,
+    /// Where the audio came from, after redirects.
+    url: String,
+    /// The file's length, when the server serves parts of it (so it can seek).
+    length: Option<u64>,
     hint: Hint,
     /// Bytes of audio between ICY metadata blocks.
     metaint: Option<usize>,
@@ -250,8 +357,16 @@ fn connect(url: &str, depth: usize) -> Result<Connection, AudioError> {
     let name = header("icy-name");
     let bitrate_kbps =
         header("icy-br").and_then(|v| v.split(',').next().and_then(|n| n.trim().parse().ok()));
+    // A file rather than a live stream: no ICY metadata, a known length, and parts served.
+    let length = header("content-length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0 && metaint.is_none())
+        .filter(|_| header("accept-ranges").is_some_and(|v| v.eq_ignore_ascii_case("bytes")));
+    let final_url = response.get_uri().to_string();
     Ok(Connection {
         reader: Box::new(response.into_body().into_reader()),
+        url: final_url,
+        length,
         hint,
         metaint,
         name,
@@ -313,6 +428,85 @@ impl Read for CancellableReader {
             return Err(io::Error::other("stopped"));
         }
         self.inner.read(buf)
+    }
+}
+
+/// A file on a web server, read like a local one: a seek opens the file again from there
+/// with an HTTP `Range` request. Lives on the stream thread, so waiting never holds up the
+/// engine.
+struct RangeSource {
+    url: String,
+    length: u64,
+    position: u64,
+    /// The open response, reading from `position`; None after a seek.
+    reader: Mutex<Option<Box<dyn Read + Send>>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl RangeSource {
+    fn open_at(&self, position: u64) -> io::Result<Box<dyn Read + Send>> {
+        let response = ampli_net::agent()
+            .get(&self.url)
+            .header("Range", format!("bytes={position}-"))
+            .call()
+            .map_err(io::Error::other)?;
+        // 206 is the part asked for; a server that sends the whole file can't seek.
+        if response.status().as_u16() != 206 && position > 0 {
+            return Err(io::Error::other(
+                "the server doesn't serve parts of the file",
+            ));
+        }
+        Ok(Box::new(response.into_body().into_reader()))
+    }
+}
+
+impl Read for RangeSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("stopped"));
+        }
+        if self.position >= self.length {
+            return Ok(0);
+        }
+        let open = self
+            .reader
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
+        if !open {
+            let reader = self.open_at(self.position)?;
+            *self.reader.get_mut().unwrap_or_else(|p| p.into_inner()) = Some(reader);
+        }
+        let reader = self.reader.get_mut().unwrap_or_else(|p| p.into_inner());
+        let n = reader.as_mut().map_or(Ok(0), |r| r.read(buf))?;
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for RangeSource {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::End(d) => self.length.checked_add_signed(d),
+            SeekFrom::Current(d) => self.position.checked_add_signed(d),
+        }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
+        if target != self.position {
+            self.position = target;
+            *self.reader.get_mut().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        Ok(target)
+    }
+}
+
+impl MediaSource for RangeSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.length)
     }
 }
 
@@ -481,6 +675,110 @@ mod tests {
         out
     }
 
+    /// Serves `body` as a file on a local port, also in parts (`Range: bytes=N-`), to any
+    /// number of requests. Returns the address and where each request started.
+    fn serve_file(body: Vec<u8>) -> (String, Arc<Mutex<Vec<usize>>>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let asked = Arc::clone(&ranges);
+        thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { return };
+                let mut request = [0u8; 2048];
+                let n = socket.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]).to_ascii_lowercase();
+                let from = request
+                    .lines()
+                    .find_map(|l| l.strip_prefix("range: bytes="))
+                    .and_then(|r| r.trim().trim_end_matches('-').parse::<usize>().ok());
+                asked.lock().unwrap().push(from.unwrap_or(0));
+                let len = body.len();
+                let head = match from {
+                    Some(from) => format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        len - 1,
+                        len - from
+                    ),
+                    None => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                    ),
+                };
+                let _ = socket.write_all(head.as_bytes());
+                let _ = socket.write_all(&body[from.unwrap_or(0).min(len)..]);
+            }
+        });
+        (format!("http://{address}/episode.wav"), ranges)
+    }
+
+    #[test]
+    fn a_web_file_starts_where_asked_and_seeks() {
+        // Five seconds at 8 kHz; every sample of second n is n * 1000.
+        let rate = 8000u32;
+        let samples: Vec<i16> = (0..5 * rate).map(|i| (i / rate) as i16 * 1000).collect();
+        let (url, ranges) = serve_file(wav(rate, &samples));
+        let mut stream = Stream::open(&url);
+        // Asked before it connected: where to start.
+        stream.seek(Duration::from_secs(3));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let second_of = |s: &[f32]| (s[0] * 32768.0 / 1000.0).round() as i32;
+        let next = |stream: &mut Stream| loop {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            match stream.poll() {
+                None => thread::sleep(Duration::from_millis(5)),
+                Some(StreamMessage::Failed(e)) => panic!("failed: {e}"),
+                Some(message) => return message,
+            }
+        };
+        let (mut info, mut seeked) = (None, None);
+        let first = loop {
+            match next(&mut stream) {
+                StreamMessage::Started(i) => info = Some(i),
+                StreamMessage::Seeked(at) => seeked = Some(at),
+                StreamMessage::Chunk(_, s) => break second_of(&s),
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let duration = info
+            .expect("started")
+            .duration
+            .expect("a file has a length");
+        assert!((duration.as_secs_f64() - 5.0).abs() < 0.01, "{duration:?}");
+        // Coarse: at a packet boundary just before, and the audio is from there.
+        let at = seeked.expect("seeked").as_secs_f64();
+        assert!((2.7..=3.0).contains(&at), "{at}");
+        assert_eq!(first, at.floor() as i32, "the audio starts where it says");
+
+        // Back to second 1 while playing: what was buffered from second 3 on is dropped.
+        stream.seek(Duration::from_secs(1));
+        let (mut at, mut first, mut frames) = (None, None, 0);
+        loop {
+            match next(&mut stream) {
+                StreamMessage::Seeked(t) => at = Some(t),
+                StreamMessage::Chunk(_, s) => {
+                    first.get_or_insert(second_of(&s));
+                    frames += s.len();
+                }
+                StreamMessage::End => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let at = at.expect("seeked").as_secs_f64();
+        assert!((0.7..=1.0).contains(&at), "{at}");
+        assert_eq!(first, Some(at.floor() as i32));
+        let heard = frames as f64 / f64::from(rate);
+        assert!(
+            (heard - (5.0 - at)).abs() < 0.01,
+            "from {at} to the end: {heard}"
+        );
+        // The whole file first, then parts for the seeks.
+        let ranges = ranges.lock().unwrap();
+        assert_eq!(ranges[0], 0);
+        assert!(ranges.len() >= 3, "{ranges:?}");
+    }
+
     /// Serves one ICY response on a local port: audio with a metadata block every 16000 bytes
     /// (as stations commonly do), the title in the third.
     fn serve_once(body: Vec<u8>) -> String {
@@ -531,6 +829,7 @@ mod tests {
                 }
                 Some(StreamMessage::End) => break,
                 Some(StreamMessage::Failed(e)) => panic!("stream failed: {e}"),
+                Some(StreamMessage::Seeked(_)) => {}
             }
         }
         let info = info.expect("started");
@@ -556,6 +855,8 @@ mod tests {
         let mut stream = Stream {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
+            seeks: crossbeam_channel::unbounded().0,
+            pending_seeks: 0,
             ready: VecDeque::new(),
             buffering: true,
             buffered_seconds: 0.0,
