@@ -8,8 +8,9 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
 
-use ampli_core::Track;
+use ampli_core::{Location, Track};
 use ampli_net::{Client, JobId, Jobs, NetError};
 use ampli_ui::{BrowserRow, BrowserView};
 
@@ -86,8 +87,20 @@ pub trait Source: Send + Sync {
         Err(NetError::Parse(format!("unknown command {command}")))
     }
     /// A track started playing; sources recognize their own by its origin (e.g. to count a
-    /// station's listeners).
-    fn played(&self, _client: &Client, _track: &Track) {}
+    /// station's listeners), and may tell more about it.
+    fn played(&self, _client: &Client, _track: &Track) -> Option<About> {
+        None
+    }
+}
+
+/// What a source knows about a track of its own beyond the playlist entry: a station's name,
+/// logo and website, shown with the Discord status.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct About {
+    pub name: String,
+    /// An https image address.
+    pub image: Option<String>,
+    pub homepage: Option<String>,
 }
 
 /// What the browser asks the playlist to do.
@@ -163,11 +176,16 @@ pub struct Browser {
     revision: u64,
     rows: Option<(u64, Rc<[BrowserRow]>)>,
     names: Rc<[String]>,
+    /// What the sources told about the track that started last, by its location.
+    about: Option<(Location, About)>,
+    about_sender: Sender<(Location, About)>,
+    about_answers: Receiver<(Location, About)>,
 }
 
 impl Browser {
     pub fn new(client: Client, sources: Vec<Arc<dyn Source>>) -> Self {
         let names = sources.iter().map(|s| s.name().to_owned()).collect();
+        let (about_sender, about_answers) = mpsc::channel();
         Browser {
             client,
             tabs: sources
@@ -186,6 +204,9 @@ impl Browser {
             revision: 0,
             rows: None,
             names,
+            about: None,
+            about_sender,
+            about_answers,
         }
     }
 
@@ -299,11 +320,22 @@ impl Browser {
         let sources: Vec<Arc<dyn Source>> =
             self.tabs.iter().map(|t| Arc::clone(&t.source)).collect();
         let (client, track) = (self.client.clone(), track.clone());
+        let about = self.about_sender.clone();
         std::thread::spawn(move || {
             for source in sources {
-                source.played(&client, &track);
+                if let Some(answer) = source.played(&client, &track) {
+                    let _ = about.send((track.location.clone(), answer));
+                }
             }
         });
+    }
+
+    /// What the sources told about `track`, if it is the one that started last.
+    pub fn about(&self, track: &Track) -> Option<&About> {
+        self.about
+            .as_ref()
+            .filter(|(location, _)| *location == track.location)
+            .map(|(_, about)| about)
     }
 
     /// Back to the list before the last opened folder.
@@ -321,6 +353,9 @@ impl Browser {
 
     /// Collects finished requests. Returns what resolved folders asked for.
     pub fn poll(&mut self) -> Vec<Outcome> {
+        while let Ok(about) = self.about_answers.try_recv() {
+            self.about = Some(about);
+        }
         let mut outcomes = Vec::new();
         for (id, (index, purpose, result)) in self.jobs.poll() {
             if self.background.remove(&id) {
@@ -564,10 +599,13 @@ mod tests {
                 refresh: true,
             })
         }
-        fn played(&self, _client: &Client, track: &Track) {
-            if track.origin.is_some() {
-                PLAYED.fetch_add(1, Ordering::SeqCst);
-            }
+        fn played(&self, _client: &Client, track: &Track) -> Option<About> {
+            track.origin.as_ref()?;
+            PLAYED.fetch_add(1, Ordering::SeqCst);
+            Some(About {
+                name: "Fake FM".into(),
+                ..About::default()
+            })
         }
     }
 
@@ -745,7 +783,7 @@ mod tests {
 
     #[test]
     fn played_reaches_the_sources_for_service_tracks_only() {
-        let b = browser();
+        let mut b = browser();
         let before = PLAYED.load(Ordering::SeqCst);
         b.played(&track("plain"));
         let mut radio = track("radio");
@@ -759,5 +797,13 @@ mod tests {
             assert!(Instant::now() < deadline, "played was never called");
             std::thread::sleep(Duration::from_millis(2));
         }
+        // What they told is kept for that track.
+        while b.about(&radio).is_none() {
+            assert!(Instant::now() < deadline, "no answer");
+            b.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(b.about(&radio).unwrap().name, "Fake FM");
+        assert_eq!(b.about(&track("plain")), None);
     }
 }

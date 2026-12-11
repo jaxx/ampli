@@ -16,7 +16,7 @@ use ampli_net::{Client, NetError, encode_component, url_with_query};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
-use crate::browser::{Command, Content, Done, Item, Listing, Source};
+use crate::browser::{About, Command, Content, Done, Item, Listing, Source};
 use crate::settings::write_atomically;
 
 const SERVER_LIST: &str = "https://all.api.radio-browser.info/json/servers";
@@ -58,6 +58,8 @@ struct Station {
     stationuuid: String,
     name: String,
     url: String,
+    favicon: String,
+    homepage: String,
     url_resolved: String,
     countrycode: String,
     codec: String,
@@ -127,6 +129,30 @@ impl Station {
             detail: self.detail(),
             content: Content::Tracks(vec![track]),
         })
+    }
+
+    /// The station's name, logo and website, for the Discord status. Discord shows images
+    /// from https addresses only, and not icons in the .ico or .svg formats.
+    fn about(&self) -> About {
+        let https = |s: &str| {
+            let s = s.trim();
+            s.starts_with("https://").then(|| s.to_owned())
+        };
+        let image = https(&self.favicon).filter(|url| {
+            let path = url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            !path.ends_with(".ico") && !path.ends_with(".svg")
+        });
+        let homepage = self.homepage.trim();
+        About {
+            name: self.name.trim().to_owned(),
+            image,
+            homepage: (homepage.starts_with("http://") || homepage.starts_with("https://"))
+                .then(|| homepage.to_owned()),
+        }
     }
 
     /// "128k MP3 - DE"
@@ -626,12 +652,14 @@ impl Source for RadioBrowser {
         }
     }
 
-    /// Counts a listener for the directory's "most played" lists.
-    fn played(&self, client: &Client, track: &Track) {
-        if let Some(station) = station_of(track) {
-            let path = format!("/json/url/{}", encode_component(station));
-            let _ = self.get::<serde_json::Value>(client, &path, None);
-        }
+    /// Counts a listener for the directory's "most played" lists, and looks up the station's
+    /// name, logo and website.
+    fn played(&self, client: &Client, track: &Track) -> Option<About> {
+        let station = encode_component(station_of(track)?);
+        let _ = self.get::<serde_json::Value>(client, &format!("/json/url/{station}"), None);
+        let path = format!("/json/stations/byuuid/{station}");
+        let found: Vec<Station> = self.get(client, &path, Some(DAY)).ok()?;
+        found.first().map(Station::about)
     }
 }
 
@@ -643,7 +671,7 @@ mod tests {
     use std::sync::Arc;
 
     const STATIONS: &str = r#"[
-        {"stationuuid":"a1","name":" Jazz FM ","url":"http://x/jazz.pls","url_resolved":"https://x/jazz",
+        {"stationuuid":"a1","name":" Jazz FM ","url":"http://x/jazz.pls","favicon":"https://x/jazz.png?v=2","homepage":"https://jazz.example","url_resolved":"https://x/jazz",
          "countrycode":"gb","codec":"MP3","bitrate":128,"hls":0,"votes":"42","lastcheckok":1},
         {"stationuuid":"b2","name":"HLS Only","url":"https://x/live.m3u8","url_resolved":"https://x/live.m3u8",
          "codec":"AAC","bitrate":64,"hls":1,"votes":10},
@@ -827,17 +855,40 @@ mod tests {
     }
 
     #[test]
-    fn playing_a_station_counts_a_click() {
-        let (live, paths) = serve(r#"{"ok":true}"#);
+    fn playing_a_station_counts_a_click_and_tells_about_it() {
+        let (live, paths) = serve(STATIONS);
         let radio = RadioBrowser::with_servers(vec![live]);
         let client = Client::new(None);
         let mut plain = Track::new(Location::Url("http://x/".into()));
-        radio.played(&client, &plain);
+        assert_eq!(radio.played(&client, &plain), None);
         plain.origin = Some(Origin::Radio {
             station: "a1".into(),
         });
-        radio.played(&client, &plain);
-        assert_eq!(paths.lock().unwrap().as_slice(), ["/json/url/a1"]);
+        let about = radio.played(&client, &plain).unwrap();
+        assert_eq!(
+            paths.lock().unwrap().as_slice(),
+            ["/json/url/a1", "/json/stations/byuuid/a1"]
+        );
+        assert_eq!(
+            about,
+            About {
+                name: "Jazz FM".into(),
+                image: Some("https://x/jazz.png?v=2".into()),
+                homepage: Some("https://jazz.example".into()),
+            }
+        );
+
+        // Discord shows only https images, and not .ico or .svg ones.
+        let mut station = Station::default();
+        for (favicon, shown) in [
+            ("http://x/a.png", false),
+            ("https://x/favicon.ICO", false),
+            ("https://x/a.svg?x=1", false),
+            ("https://x/a.webp", true),
+        ] {
+            station.favicon = favicon.into();
+            assert_eq!(station.about().image.is_some(), shown, "{favicon}");
+        }
     }
 
     #[test]

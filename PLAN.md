@@ -319,8 +319,11 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
       it restarts
 - [x] **Off by default** (it publishes what you listen to); a switch in preferences, and also off in offline
       mode; the status clears when playback stops or ampli exits; does nothing when Discord isn't running
-- [ ] Register the ampli application at Discord and upload its logo as the asset `ampli`; the id is built in
-      through `AMPLI_DISCORD_CLIENT_ID` until then
+- [x] The ampli application is registered at Discord (id 1580967299232301181, built in; `AMPLI_DISCORD_CLIENT_ID`
+      at build time overrides it). The logo comes from its public GitHub address, so nothing
+      is uploaded to Discord
+- [x] Radio Browser stations show their own logo and name (looked up by station id when one starts), ampli's logo
+      in the corner, and a "Station website" button; every status has a "Get ampli" button
 
 #### 7.6 Casting
 - [ ] Find devices on the local network: Chromecast via mDNS (`mdns-sd`), DLNA/UPnP renderers via SSDP (`rupnp`)

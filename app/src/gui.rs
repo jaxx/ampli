@@ -492,6 +492,7 @@ impl Controller for Gui {
                     info.and_then(|i| i.duration).or(entry.track.duration),
                     transport == Transport::Paused,
                     std::time::SystemTime::now(),
+                    self.browser.about(&entry.track),
                 )
             }));
         }

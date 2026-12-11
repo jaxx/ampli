@@ -15,14 +15,21 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ampli_core::{Location, Track};
+
+use crate::browser::About;
 use serde_json::{Value, json};
 
 /// ampli's application id at Discord, which names the status ("Listening to ampli"). Set at
-/// build time with `AMPLI_DISCORD_CLIENT_ID` to use another application.
-const CLIENT_ID: Option<&str> = option_env!("AMPLI_DISCORD_CLIENT_ID");
+/// build time with `AMPLI_DISCORD_CLIENT_ID` to use another application (a fork, say).
+const CLIENT_ID: Option<&str> = match option_env!("AMPLI_DISCORD_CLIENT_ID") {
+    Some(id) => Some(id),
+    None => Some("1580967299232301181"),
+};
 
-/// The application's image, uploaded to it under this name as a Rich Presence asset.
-const LOGO: &str = "ampli";
+/// ampli's logo. Discord shows images from any public https address.
+const LOGO: &str = "https://raw.githubusercontent.com/jaxx/ampli/main/assets/icons/128x128@2x.png";
+const HOMEPAGE: &str = env!("CARGO_PKG_REPOSITORY");
+const NAME: &str = concat!("ampli ", env!("CARGO_PKG_VERSION"));
 
 /// Discord lets a client change its status 5 times in 20 seconds.
 const MIN_GAP: Duration = Duration::from_secs(4);
@@ -49,6 +56,8 @@ pub struct Activity {
     /// from them. None while paused.
     pub start_ms: Option<i64>,
     pub end_ms: Option<i64>,
+    /// The station playing, as its directory describes it.
+    pub station: Option<About>,
 }
 
 impl Activity {
@@ -59,6 +68,7 @@ impl Activity {
         length: Option<Duration>,
         paused: bool,
         now: SystemTime,
+        station: Option<&About>,
     ) -> Activity {
         let (artist, title) = match (&track.artist, &track.title) {
             (Some(artist), Some(title)) => (Some(artist.clone()), title.clone()),
@@ -89,6 +99,7 @@ impl Activity {
             end_ms: start_ms
                 .zip(length)
                 .map(|(start, l)| start + l.as_millis() as i64),
+            station: station.cloned(),
         }
     }
 
@@ -103,6 +114,7 @@ impl Activity {
             && self.state == other.state
             && close(self.start_ms, other.start_ms)
             && close(self.end_ms, other.end_ms)
+            && self.station == other.station
     }
 
     /// The activity object of a `SET_ACTIVITY` command.
@@ -111,11 +123,27 @@ impl Activity {
             "type": 2, // Listening
             "status_display_type": 2, // "Listening to <details>" in the member list
             "details": text(&self.details),
-            "assets": {
-                "large_image": LOGO,
-                "large_text": concat!("ampli ", env!("CARGO_PKG_VERSION")),
-            },
         });
+        let station = self.station.as_ref();
+        // The station's logo with ampli's in the corner, or ampli's alone.
+        activity["assets"] = match station.and_then(|s| Some((s, s.image.as_deref()?))) {
+            Some((station, image)) => json!({
+                "large_image": image,
+                "large_text": text(&station.name),
+                "small_image": LOGO,
+                "small_text": NAME,
+            }),
+            None => json!({
+                "large_image": LOGO,
+                "large_text": station.map_or(NAME.into(), |s| text(&s.name)),
+            }),
+        };
+        let mut buttons = Vec::new();
+        if let Some(homepage) = station.and_then(|s| s.homepage.as_deref()) {
+            buttons.push(json!({ "label": "Station website", "url": homepage }));
+        }
+        buttons.push(json!({ "label": "Get ampli", "url": HOMEPAGE }));
+        activity["buttons"] = buttons.into();
         if let Some(state) = self.state.as_deref() {
             activity["state"] = text(state).into();
         }
@@ -542,6 +570,7 @@ mod tests {
             Some(Duration::from_secs(355)),
             paused,
             now,
+            None,
         )
     }
 
@@ -555,6 +584,9 @@ mod tests {
         let json = a.to_json();
         assert_eq!(json["type"], 2);
         assert_eq!(json["timestamps"]["end"], 1_345_000);
+        assert_eq!(json["assets"]["large_image"], LOGO);
+        assert_eq!(json["buttons"][0]["label"], "Get ampli");
+        assert_eq!(json["buttons"][0]["url"], "https://github.com/jaxx/ampli");
 
         let paused = song(true);
         assert_eq!(paused.state.as_deref(), Some("Queen (paused)"));
@@ -569,12 +601,44 @@ mod tests {
             Some(Duration::from_secs(9)),
             false,
             UNIX_EPOCH,
+            None,
         );
         assert_eq!(
             (a.details.as_str(), a.state.as_deref()),
             ("One More Time", Some("Daft Punk"))
         );
         assert_eq!(a.end_ms, None);
+
+        // A station from the directory: its logo and name, ampli's logo in the corner, and a
+        // link to its website.
+        let mut station = About {
+            name: "Jazz FM".into(),
+            image: Some("https://x/logo.png".into()),
+            homepage: Some("https://jazz.example".into()),
+        };
+        let with = |station: &About| {
+            Activity::new(
+                &radio,
+                Duration::ZERO,
+                None,
+                false,
+                UNIX_EPOCH,
+                Some(station),
+            )
+            .to_json()
+        };
+        let json = with(&station);
+        assert_eq!(json["assets"]["large_image"], "https://x/logo.png");
+        assert_eq!(json["assets"]["large_text"], "Jazz FM");
+        assert_eq!(json["assets"]["small_image"], LOGO);
+        assert_eq!(json["buttons"][0]["url"], "https://jazz.example");
+        assert_eq!(json["buttons"][1]["label"], "Get ampli");
+        // Without a logo, ampli's stands in, still named for the station.
+        station.image = None;
+        let json = with(&station);
+        assert_eq!(json["assets"]["large_image"], LOGO);
+        assert_eq!(json["assets"]["large_text"], "Jazz FM");
+        assert_eq!(json["assets"].get("small_image"), None);
 
         // Discord's limits on text.
         assert_eq!(text("x"), "x ");
@@ -697,6 +761,15 @@ mod tests {
         show(&mut worker, None);
         assert_eq!(worker.step(t0 + RETRY * 4), Duration::from_secs(3600));
         assert!(worker.sent);
+    }
+
+    /// ampli's own application id is known to Discord.
+    #[test]
+    #[ignore = "needs Discord running"]
+    fn live_discord_knows_ampli() {
+        let mut conn = connect().expect("Discord running");
+        handshake(&mut conn, CLIENT_ID.unwrap()).unwrap();
+        let _ = write_frame(&mut conn, OP_CLOSE, &json!({}));
     }
 
     /// Against the Discord running on this computer, with an application id that doesn't
