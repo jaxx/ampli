@@ -23,7 +23,8 @@ A music player written in Rust that loads classic `.wsz` skins.
 - **Podcasts** (Podcasts tab of the browser): search by name (Apple's podcast directory) or paste a
   feed address or Apple Podcasts link, subscribe from the podcast's right-click menu, and play
   episodes straight from the web, with seeking. Episodes resume where you left them; "New
-  episodes" lists what you haven't heard.
+  episodes" lists what you haven't heard. Right-click below the list to import or export your
+  subscriptions as OPML, the format other podcast apps use.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
   [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
   there (on the radio: click the line you hear to sync it), and nudge the timing with -/+.

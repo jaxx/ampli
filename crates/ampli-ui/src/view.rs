@@ -279,6 +279,9 @@ pub enum Action {
         row: usize,
         command: String,
     },
+    /// A command for the shown list as a whole (e.g. importing podcasts), from
+    /// [`crate::Controller::browser_commands`] with no rows.
+    BrowserListCommand(String),
 
     // Lyrics.
     /// Moves the lyrics of the playing song by this many milliseconds (positive: later).

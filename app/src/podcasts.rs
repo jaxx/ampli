@@ -143,6 +143,32 @@ impl Podcasts {
         Ok(Listing { heading, items })
     }
 
+    /// Adds the podcasts of an OPML file (from another podcast app) not subscribed to yet.
+    /// Returns how many were added.
+    pub fn import(&self, opml: &str) -> Result<usize, NetError> {
+        let found = parse_opml(opml);
+        if found.is_empty() {
+            return Err(NetError::Parse("no podcasts in this file".into()));
+        }
+        let added = {
+            let mut subscriptions = lock(&self.subscriptions);
+            let before = subscriptions.len();
+            for s in found {
+                if !subscriptions.iter().any(|known| known.feed == s.feed) {
+                    subscriptions.push(s);
+                }
+            }
+            subscriptions.len() - before
+        };
+        self.save()?;
+        Ok(added)
+    }
+
+    /// The subscriptions as OPML, for another podcast app.
+    pub fn export(&self) -> String {
+        write_opml(&lock(&self.subscriptions))
+    }
+
     fn subscribed(&self, feed: &str) -> bool {
         lock(&self.subscriptions).iter().any(|s| s.feed == feed)
     }
@@ -1024,6 +1050,32 @@ mod tests {
                 eprintln!("  {} | {}", item.title, item.detail);
             }
         }
+    }
+
+    #[test]
+    fn subscriptions_import_from_and_export_to_other_apps() {
+        let dir = temp_dir("import");
+        let path = dir.join("podcasts.opml");
+        let podcasts = Podcasts::new(Some(path.clone()), Progress::load(None));
+        let other_app = r#"<?xml version="1.0"?><opml version="2.0"><body>
+            <outline text="One" type="rss" xmlUrl="https://one.example/rss"/>
+            <outline text="Two" type="rss" xmlUrl="https://two.example/rss"/>
+        </body></opml>"#;
+        assert_eq!(podcasts.import(other_app).unwrap(), 2);
+        // The same file again adds nothing.
+        assert_eq!(podcasts.import(other_app).unwrap(), 0);
+        assert!(podcasts.import("<opml><body/></opml>").is_err());
+        assert!(podcasts.import("not xml at all").is_err());
+
+        // Saved, and exported as the same list.
+        let again = Podcasts::new(Some(path), Progress::load(None));
+        let exported = parse_opml(&again.export());
+        let feeds: Vec<&str> = exported.iter().map(|s| s.feed.as_str()).collect();
+        assert_eq!(
+            feeds,
+            ["https://one.example/rss", "https://two.example/rss"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

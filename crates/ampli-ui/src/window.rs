@@ -59,6 +59,7 @@ pub trait Controller {
     /// The lyrics window was shown (`true`) or hidden: lyrics are only looked up while it
     /// is open.
     fn lyrics_shown(&mut self, _open: bool) {}
+    /// Commands for the selected browser rows; with no rows, commands for the shown list.
     fn browser_commands(&mut self, _rows: &[usize]) -> Vec<MenuItem> {
         Vec::new()
     }
@@ -719,10 +720,15 @@ impl<C: Controller> App<'_, C> {
     /// The right-click menu of browser results.
     fn browser_items_menu(&mut self) -> Vec<MenuItem> {
         let selection = self.browser.selection(&self.view);
-        let Some(&first) = selection.first() else {
-            return Vec::new();
-        };
         let commands = self.controller.browser_commands(&selection);
+        // Nothing selected: the list's own commands, or the usual menu.
+        let Some(&first) = selection.first() else {
+            return if commands.is_empty() {
+                self.context_menu()
+            } else {
+                commands
+            };
+        };
         let browser = &self.view.browser;
         let mut items = Vec::new();
         if selection.len() == 1 && browser.rows.get(first).is_some_and(|r| r.folder) {

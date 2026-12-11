@@ -55,6 +55,8 @@ pub struct Gui {
     discord: Option<DiscordStatus>,
     /// Where podcast episodes were left.
     pub progress: Progress,
+    /// The Podcasts tab's source, for importing and exporting subscriptions.
+    podcasts: Arc<Podcasts>,
     browser: Browser,
     lyrics: LyricsFinder,
 }
@@ -70,12 +72,11 @@ fn online_client(config_dir: Option<&Path>) -> ampli_net::Client {
 }
 
 /// The browser's tabs.
-fn online_sources(config_dir: Option<&Path>, progress: &Progress) -> Vec<Arc<dyn Source>> {
+fn online_sources(config_dir: Option<&Path>, podcasts: &Arc<Podcasts>) -> Vec<Arc<dyn Source>> {
     let favorites = config_dir.map(|d| d.join("radio-favorites.m3u8"));
-    let podcasts = config_dir.map(|d| d.join("podcasts.opml"));
     vec![
         Arc::new(RadioBrowser::new(favorites)),
-        Arc::new(Podcasts::new(podcasts, progress.clone())),
+        Arc::clone(podcasts) as Arc<dyn Source>,
     ]
 }
 
@@ -94,6 +95,10 @@ impl Gui {
         let client = online_client(config_dir);
         let progress = Progress::load(config_dir.map(|d| d.join("podcast-progress.txt")));
         session.set_progress(progress.clone());
+        let podcasts = Arc::new(Podcasts::new(
+            config_dir.map(|d| d.join("podcasts.opml")),
+            progress.clone(),
+        ));
         let mut gui = Gui {
             session,
             eq_auto,
@@ -110,7 +115,8 @@ impl Gui {
             window: None,
             media: None,
             discord: None,
-            browser: Browser::new(client.clone(), online_sources(config_dir, &progress)),
+            browser: Browser::new(client.clone(), online_sources(config_dir, &podcasts)),
+            podcasts,
             progress,
             lyrics: LyricsFinder::new(client, config_dir),
         };
@@ -312,6 +318,43 @@ impl Gui {
             .set_description(text)
             .set_level(rfd::MessageLevel::Info)
             .show();
+    }
+
+    /// Adds the subscriptions of another podcast app's OPML file.
+    fn import_podcasts(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Import podcast subscriptions")
+            .add_filter("OPML", &["opml", "xml"])
+            .pick_file()
+        else {
+            return;
+        };
+        let result = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| self.podcasts.import(&text).map_err(|e| e.to_string()));
+        let message = match result {
+            Ok(0) => "No new podcasts in that file".to_owned(),
+            Ok(1) => "Added 1 podcast".to_owned(),
+            Ok(n) => format!("Added {n} podcasts"),
+            Err(e) => format!("Cannot import {}: {e}", path.display()),
+        };
+        self.browser.refresh(&message);
+    }
+
+    /// Saves the subscriptions as OPML, for another podcast app.
+    fn export_podcasts(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Export podcast subscriptions")
+            .add_filter("OPML", &["opml"])
+            .set_file_name("ampli-podcasts.opml")
+            .save_file()
+        else {
+            return;
+        };
+        if let Err(e) = crate::settings::write_atomically(&path, self.podcasts.export().as_bytes())
+        {
+            self.notify(format!("cannot save {}: {e}", path.display()));
+        }
     }
 
     fn import_presets(&mut self) {
@@ -652,6 +695,11 @@ impl Controller for Gui {
             }
             Action::BrowserBack => self.browser.back(),
             Action::BrowserCommand { row, command } => self.browser.command(row, &command),
+            Action::BrowserListCommand(command) => match command.as_str() {
+                "import-opml" => self.import_podcasts(),
+                "export-opml" => self.export_podcasts(),
+                _ => {}
+            },
             Action::LyricsOffset(delta) => self.lyrics.adjust_offset(delta),
             Action::LyricsResetOffset => self.lyrics.adjust_offset(0),
             Action::LyricsSearchAgain => self.lyrics.search_again(),
@@ -768,14 +816,32 @@ impl Controller for Gui {
     }
 
     fn browser_commands(&mut self, rows: &[usize]) -> Vec<MenuItem> {
-        let Some(&row) = rows.first() else {
-            return Vec::new();
+        let mut items: Vec<MenuItem> = match rows.first() {
+            Some(&row) => self
+                .browser
+                .commands(rows)
+                .into_iter()
+                .map(|c| MenuItem::new(c.label, Action::BrowserCommand { row, command: c.id }))
+                .collect(),
+            None => Vec::new(),
         };
-        self.browser
-            .commands(rows)
-            .into_iter()
-            .map(|c| MenuItem::new(c.label, Action::BrowserCommand { row, command: c.id }))
-            .collect()
+        // Subscriptions to and from other podcast apps.
+        if self.browser.active_source() == Some(self.podcasts.name()) {
+            if !items.is_empty() {
+                items.push(MenuItem::Separator);
+            }
+            items.extend([
+                MenuItem::new(
+                    "Import subscriptions (OPML)...",
+                    Action::BrowserListCommand("import-opml".into()),
+                ),
+                MenuItem::new(
+                    "Export subscriptions (OPML)...",
+                    Action::BrowserListCommand("export-opml".into()),
+                ),
+            ]);
+        }
+        items
     }
 
     fn choose_skin(&mut self) -> Option<PathBuf> {

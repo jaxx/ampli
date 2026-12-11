@@ -705,11 +705,14 @@ impl Pane for BrowserWindow {
     fn context_menu(&mut self, p: Pointer, view: &View) -> Option<Action> {
         self.sync(view);
         let on_list = self.part_at(p.x, p.y, view) == Some(Part::List);
-        let Some(row) = self
-            .row_at(p.y, view.browser.rows.len())
-            .filter(|_| on_list)
-        else {
+        if !on_list {
             return Some(Action::OpenMenu(MenuKind::Context));
+        }
+        // Below the rows: the list's own menu (e.g. importing podcasts), with nothing selected.
+        let Some(row) = self.row_at(p.y, view.browser.rows.len()) else {
+            self.selected.clear();
+            self.cursor = None;
+            return Some(Action::OpenMenu(MenuKind::BrowserItems));
         };
         self.focus = Focus::List;
         if !self.selected.contains(&row) {
@@ -902,6 +905,12 @@ mod tests {
             w.context_menu(Pointer::at(40, 5), &view),
             Some(Action::OpenMenu(MenuKind::Context))
         );
+        // Below the rows: the list's menu, with nothing selected.
+        assert_eq!(
+            w.context_menu(Pointer::at(40, row_y(5)), &view),
+            Some(Action::OpenMenu(MenuKind::BrowserItems))
+        );
+        assert!(w.selection(&view).is_empty());
     }
 
     #[test]

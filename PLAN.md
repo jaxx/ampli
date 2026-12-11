@@ -298,7 +298,8 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 #### 7.3 Podcasts
 - [x] Subscribe by feed URL: paste it into the Podcasts tab's search field, then "Subscribe" in the podcast's menu.
       Subscriptions are kept as OPML (`podcasts.opml` in the config folder)
-- [ ] OPML import/export from the menu
+- [x] OPML import/export: right-click below the list in the Podcasts tab. Importing adds the podcasts not
+      subscribed yet (nested folders and duplicates handled); exporting writes `ampli-podcasts.opml`
 - [x] Search by name through Apple's podcast directory (the iTunes Search API: free, no key; it lists each
       podcast's public RSS feed, which ampli then reads itself). A pasted Apple Podcasts link is looked up the
       same way. Podcasts published only on Spotify have no public feed and can't be found or played

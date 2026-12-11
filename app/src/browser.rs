@@ -330,6 +330,17 @@ impl Browser {
         });
     }
 
+    /// The shown tab's source name, e.g. "Podcasts".
+    pub fn active_source(&self) -> Option<&str> {
+        self.tabs.get(self.active).map(|t| t.source.name())
+    }
+
+    /// Loads the shown list again (its contents changed outside the browser), with `status`
+    /// in the status line.
+    pub fn refresh(&mut self, status: &str) {
+        self.request(self.active, Purpose::Refresh, status);
+    }
+
     /// What the sources told about `track`, if it is the one that started last.
     pub fn about(&self, track: &Track) -> Option<&About> {
         self.about
