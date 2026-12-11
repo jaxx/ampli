@@ -388,8 +388,48 @@ open one, run on the user's computer. Nothing is sent anywhere.
 - Risks: singing over loud instruments is far harder than speech; Estonian is weaker than English in small
   models; vocal separation (e.g. Demucs, MIT) helps accuracy but costs much more CPU
 
+#### 7.8 Updates (proposed 2026-12-11)
+ampli tells when a newer release is out and, where it was installed by a package it can replace, installs it.
+The release workflow already builds with cargo-packager, whose updater (`cargo-packager-updater` 0.2, "public
+preview") checks an address for a newer version, verifies the download's signature and runs the installer.
+- [ ] **Signing keys**: `cargo packager signer generate`; the private key and its password become the GitHub
+      secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD` of the release
+      workflow; the public key is built into ampli. To verify first: which artifacts get `.sig` files, and
+      whether any packager setting is needed for them
+- [ ] **Update manifest**: the release job writes `latest.json` (version, notes, date, and per platform
+      `windows-x86_64` / `linux-x86_64` / `macos-aarch64`, `macos-x86_64`: download address, signature,
+      format) and attaches it to the release; ampli reads
+      `https://github.com/jaxx/ampli/releases/latest/download/latest.json`, which always names the newest
+      *published* release (drafts stay invisible until released by hand). To verify: the updater accepts a
+      static file (the documented contract is "204 when there is nothing new, else JSON")
+- [ ] **What can update itself**, by the updater's formats (`nsis`, `wix`, `app`, `appimage`):
+  - Windows installer (NSIS): yes, the installer runs (passive mode) and ampli starts again
+  - Linux AppImage: yes, the file is replaced
+  - macOS: the updater wants the `.app` as `.app.tar.gz`; the workflow builds a `.dmg` today, so it also
+    has to attach the packed `.app`
+  - `.deb` and the portable Windows `.zip`: no; ampli only says a new version is out, with a link to the
+    release page
+- [ ] **In ampli**: "Check for updates..." in the main menu; an automatic check at most once a day, a short
+      while after start (never at start, never during playback start-up), only with "Online services" on,
+      and with its own "Check for updates" switch in Preferences (on by default, as the check sends nothing
+      but the request itself). A found update shows a message with the version and its notes: "Update now"
+      or "Later" (skipping that version until the next one)
+- [ ] **Installing**: save settings, playlist and podcast progress first, stop playback, then download (with
+      progress in the status line), verify, install and restart. A failed verification or download leaves
+      everything as it was and says why
+- [ ] **HTTP stack**: the updater brings `reqwest` (rustls by default) next to ampli's `ureq`. Weigh this
+      against doing the check and the download with ampli's own client and verifying the minisign signature
+      directly (the `minisign-verify` crate), using the updater crate only to install, or not at all
+- [ ] Test with two local builds (0.1.0 installed, 0.1.1 offered by a manifest on a local server) on Windows,
+      then on Linux (AppImage) and macOS
+- Risks: the updater is in preview and may change; an installer that needs admin rights asks for them;
+  antivirus tools may flag an app that downloads and runs an installer, so the download must stay on GitHub's
+  addresses and be signed. A lost private key means no more automatic updates for existing installs, so it
+  needs a safe backup
+
 **Suggested order:** 7.0 → 7.1 (quick win, reuses the stream player) → 7.2 → 7.5 (small) → 7.3 → 7.4 → 7.6
-(the largest, needs real devices to test). 7.7 can start any time with its test; it builds on 7.2.
+(the largest, needs real devices to test). 7.7 can start any time with its test; it builds on 7.2. 7.8 is
+best done before the first public release, so that release can already update itself.
 
 ---
 
