@@ -9,7 +9,7 @@ use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::{MetadataOptions, StandardTag};
+use symphonia::core::meta::{MetadataOptions, RawValue, StandardTag};
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 use crate::AudioError;
@@ -26,6 +26,9 @@ pub struct TrackInfo {
     /// Nominal bitrate, when the source says (internet streams do).
     pub bitrate_kbps: Option<u32>,
     pub replay_gain: ReplayGainTags,
+    /// Lyrics from the tags: LRC text when they are synced (an ID3 `SYLT` frame, or a lyrics
+    /// tag holding LRC), plain text otherwise.
+    pub lyrics: Option<String>,
 }
 
 /// ReplayGain values from the track's tags.
@@ -196,11 +199,20 @@ fn read_tags(format: &mut dyn FormatReader, info: &mut TrackInfo) {
         return;
     };
     let per_track = revision.per_track.iter().flat_map(|t| &t.metadata.tags);
+    let mut synced = None;
     for tag in revision.media.tags.iter().chain(per_track) {
+        if tag.raw.key == "SYLT"
+            && synced.is_none()
+            && let RawValue::Binary(data) = &tag.raw.value
+        {
+            synced = sylt_to_lrc(data);
+            continue;
+        }
         let (slot, value) = match &tag.std {
             Some(StandardTag::TrackTitle(v)) => (&mut info.title, v),
             Some(StandardTag::Artist(v)) => (&mut info.artist, v),
             Some(StandardTag::Album(v)) => (&mut info.album, v),
+            Some(StandardTag::Lyrics(v)) => (&mut info.lyrics, v),
             Some(StandardTag::ReplayGainTrackGain(v)) => {
                 set_number(&mut info.replay_gain.track_gain_db, v);
                 continue;
@@ -222,6 +234,84 @@ fn read_tags(format: &mut dyn FormatReader, info: &mut TrackInfo) {
         if slot.is_none() && !value.trim().is_empty() {
             *slot = Some(value.trim().to_owned());
         }
+    }
+    // Synced lyrics win over plain ones.
+    if synced.is_some() {
+        info.lyrics = synced;
+    }
+}
+
+/// Turns an ID3 `SYLT` (synchronised lyrics) frame into LRC text. Only frames timed in
+/// milliseconds are used; MPEG-frame times would need the frame rate.
+///
+/// Layout: encoding (1 byte), language (3), time format (1; 2 = milliseconds), content
+/// type (1), a descriptor string, then repeated text strings each followed by a 32-bit
+/// big-endian time. Strings end with a 0 byte, or two for UTF-16.
+fn sylt_to_lrc(data: &[u8]) -> Option<String> {
+    let (&encoding, rest) = data.split_first()?;
+    let rest = rest.get(3..)?;
+    let (&time_format, rest) = rest.split_first()?;
+    let rest = rest.get(1..)?;
+    if time_format != 2 || encoding > 3 {
+        return None;
+    }
+    let wide = encoding == 1 || encoding == 2;
+    // UTF-16 strings after the first may skip the byte order mark and rely on the first.
+    let big = std::cell::Cell::new(encoding == 2);
+    // Splits one terminated string off the front.
+    let take = |bytes: &[u8]| -> Option<(String, usize)> {
+        let (end, skip) = if wide {
+            let end = bytes.as_chunks::<2>().0.iter().position(|c| *c == [0, 0])? * 2;
+            (end, 2)
+        } else {
+            (bytes.iter().position(|&b| b == 0)?, 1)
+        };
+        Some((decode_id3_text(&bytes[..end], encoding, &big), end + skip))
+    };
+    let (_, used) = take(rest)?;
+    let mut rest = &rest[used..];
+    let mut lines = Vec::new();
+    while !rest.is_empty() {
+        let (text, used) = take(rest)?;
+        let time = rest.get(used..used + 4)?;
+        let ms = u32::from_be_bytes([time[0], time[1], time[2], time[3]]);
+        rest = &rest[used + 4..];
+        lines.push(ampli_core::LyricLine {
+            time: Some(Duration::from_millis(ms.into())),
+            // Some taggers start every line with a line break.
+            text: text.trim().to_owned(),
+        });
+    }
+    let lyrics = ampli_core::Lyrics { lines };
+    (!lyrics.is_empty()).then(|| lyrics.to_lrc())
+}
+
+/// Text in one of ID3's encodings: 0 Latin-1, 1 UTF-16 with byte order mark, 2 UTF-16
+/// big-endian, 3 UTF-8.
+fn decode_id3_text(bytes: &[u8], encoding: u8, big_endian: &std::cell::Cell<bool>) -> String {
+    match encoding {
+        0 => bytes.iter().map(|&b| char::from(b)).collect(),
+        1 | 2 => {
+            let (mut big, mut bytes) = (big_endian.get(), bytes);
+            match bytes {
+                [0xFF, 0xFE, rest @ ..] => (big, bytes) = (false, rest),
+                [0xFE, 0xFF, rest @ ..] => (big, bytes) = (true, rest),
+                // No byte order mark: as the string before (encoding 1), or big-endian (2).
+                _ => {}
+            }
+            big_endian.set(big);
+            let units = bytes.as_chunks::<2>().0.iter().map(|&c| {
+                if big {
+                    u16::from_be_bytes(c)
+                } else {
+                    u16::from_le_bytes(c)
+                }
+            });
+            char::decode_utf16(units)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect()
+        }
+        _ => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
@@ -252,6 +342,49 @@ pub fn probe(path: &Path) -> Result<TrackInfo, AudioError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `SYLT` frame body: millisecond times, the given encoding and strings.
+    fn sylt(encoding: u8, strings: &[(&[u8], u32)]) -> Vec<u8> {
+        let end: &[u8] = if matches!(encoding, 1 | 2) {
+            &[0, 0]
+        } else {
+            &[0]
+        };
+        let mut data = vec![encoding, b'e', b'n', b'g', 2, 1];
+        data.extend_from_slice(end); // empty descriptor
+        for (text, ms) in strings {
+            data.extend_from_slice(text);
+            data.extend_from_slice(end);
+            data.extend_from_slice(&ms.to_be_bytes());
+        }
+        data
+    }
+
+    #[test]
+    fn sylt_frames_become_lrc() {
+        let latin = sylt(0, &[(b"\nHello", 1500), (b"W\xF6rld", 62_340)]);
+        assert_eq!(
+            sylt_to_lrc(&latin).unwrap(),
+            "[00:01.50]Hello\n[01:02.34]Wörld\n"
+        );
+        // UTF-16 with a byte order mark on the first line only.
+        let utf16 = |s: &str, bom: bool| {
+            let mut b = if bom { vec![0xFF, 0xFE] } else { Vec::new() };
+            b.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
+            b
+        };
+        let (a, b) = (utf16("Ω one", true), utf16("two", false));
+        let wide = sylt(1, &[(&a, 0), (&b, 2000)]);
+        assert_eq!(
+            sylt_to_lrc(&wide).unwrap(),
+            "[00:00.00]Ω one\n[00:02.00]two\n"
+        );
+        // MPEG-frame times, and truncated frames, are not used.
+        let mut frames = latin.clone();
+        frames[4] = 1;
+        assert_eq!(sylt_to_lrc(&frames), None);
+        assert_eq!(sylt_to_lrc(&latin[..latin.len() - 2]), None);
+    }
 
     #[test]
     fn gain_tags_parse_leniently() {

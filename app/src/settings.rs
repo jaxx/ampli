@@ -2,9 +2,10 @@
 //!
 //! Stored in the user's config folder (`%APPDATA%\ampli`, `~/Library/Application Support/
 //! ampli` or `$XDG_CONFIG_HOME/ampli`), or in `$AMPLI_CONFIG_DIR` when set. `ampli.ini`
-//! holds the settings, `playlist.m3u8` the playlist, `presets.eqf` imported EQ presets, the `cache`
-//! folder answers from online services, and the `skins` folder the
-//! skins offered in the skins menu.
+//! holds the settings, `playlist.m3u8` the playlist, `presets.eqf` imported EQ presets,
+//! `radio-favorites.m3u8` favorite stations, `lyrics-offsets.txt` lyrics offsets, the `cache`
+//! folder answers from online services, the `lyrics` folder lyrics found online, and the
+//! `skins` folder the skins offered in the skins menu.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -101,6 +102,7 @@ impl Settings {
         l.equalizer_position = get("window.equalizer").and_then(pair);
         l.playlist_position = get("window.playlist").and_then(pair);
         l.browser_position = get("window.browser").and_then(pair);
+        l.lyrics_position = get("window.lyrics").and_then(pair);
         let flag = |key: &str, slot: &mut bool| {
             if let Some(b) = get(key).and_then(boolean) {
                 *slot = b;
@@ -109,16 +111,21 @@ impl Settings {
         flag("window.equalizer_open", &mut l.equalizer_open);
         flag("window.playlist_open", &mut l.playlist_open);
         flag("window.browser_open", &mut l.browser_open);
+        flag("window.lyrics_open", &mut l.lyrics_open);
         flag("window.main_shade", &mut l.main_shade);
         flag("window.equalizer_shade", &mut l.equalizer_shade);
         flag("window.playlist_shade", &mut l.playlist_shade);
         flag("window.browser_shade", &mut l.browser_shade);
+        flag("window.lyrics_shade", &mut l.lyrics_shade);
         flag("window.double_size", &mut l.double_size);
         if let Some((w, h)) = get("window.playlist_size").and_then(pair) {
             l.playlist_size = (w.clamp(0, 100), h.clamp(0, 100));
         }
         if let Some((w, h)) = get("window.browser_size").and_then(pair) {
             l.browser_size = (w.clamp(0, 100), h.clamp(0, 100));
+        }
+        if let Some((w, h)) = get("window.lyrics_size").and_then(pair) {
+            l.lyrics_size = (w.clamp(0, 100), h.clamp(0, 100));
         }
         l.skin = get("window.skin")
             .filter(|p| !p.is_empty())
@@ -205,13 +212,16 @@ impl Settings {
         let _ = writeln!(out, "equalizer = {}", pos(l.equalizer_position));
         let _ = writeln!(out, "playlist = {}", pos(l.playlist_position));
         let _ = writeln!(out, "browser = {}", pos(l.browser_position));
+        let _ = writeln!(out, "lyrics = {}", pos(l.lyrics_position));
         let _ = writeln!(out, "equalizer_open = {}", l.equalizer_open);
         let _ = writeln!(out, "playlist_open = {}", l.playlist_open);
         let _ = writeln!(out, "browser_open = {}", l.browser_open);
+        let _ = writeln!(out, "lyrics_open = {}", l.lyrics_open);
         let _ = writeln!(out, "main_shade = {}", l.main_shade);
         let _ = writeln!(out, "equalizer_shade = {}", l.equalizer_shade);
         let _ = writeln!(out, "playlist_shade = {}", l.playlist_shade);
         let _ = writeln!(out, "browser_shade = {}", l.browser_shade);
+        let _ = writeln!(out, "lyrics_shade = {}", l.lyrics_shade);
         let _ = writeln!(out, "double_size = {}", l.double_size);
         let _ = writeln!(
             out,
@@ -223,6 +233,7 @@ impl Settings {
             "browser_size = {},{}",
             l.browser_size.0, l.browser_size.1
         );
+        let _ = writeln!(out, "lyrics_size = {},{}", l.lyrics_size.0, l.lyrics_size.1);
         let skin = l.skin.as_ref().map(|p| p.display().to_string());
         let _ = writeln!(out, "skin = {}", skin.unwrap_or_default());
         let _ = writeln!(out, "\n[player]");
@@ -308,6 +319,10 @@ mod tests {
         s.layout.browser_open = true;
         s.layout.browser_shade = true;
         s.layout.browser_size = (2, 5);
+        s.layout.lyrics_position = Some((300, 300));
+        s.layout.lyrics_open = true;
+        s.layout.lyrics_shade = true;
+        s.layout.lyrics_size = (1, 4);
         s.prefs.online_services = false;
         s.layout.skin = Some(PathBuf::from("C:/skins/a b.wsz"));
         s.layout.double_size = true;

@@ -1,0 +1,757 @@
+//! Finding the playing song's lyrics, for the lyrics window.
+//!
+//! Lookup order: an `.lrc` file next to the audio file, then the file's tags, then
+//! [LRCLIB](https://lrclib.net), an open lyrics database (no account or key), matched on
+//! artist, title, album and duration. What LRCLIB returns is kept in the `lyrics` folder of
+//! the config folder, for this computer only, so a song is looked up once.
+//!
+//! For internet streams only the station's "Artist - Title" announcement is known, not when
+//! the song started, so their lyrics are shown unsynced.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use ampli_core::{Location, LyricLine, Lyrics, Track, decode_text};
+use ampli_net::{Cache, Client, JobId, Jobs, NetError, url_with_query};
+use ampli_ui::LyricsView;
+use serde::Deserialize;
+
+use crate::settings::write_atomically;
+
+const LRCLIB: &str = "https://lrclib.net";
+/// "Not found" answers are asked again after this long: LRCLIB keeps growing.
+const RETRY_NOT_FOUND: Duration = Duration::from_secs(7 * 24 * 3600);
+/// LRCLIB matches a song's duration within about 2 seconds.
+const DURATION_SLACK: f64 = 3.0;
+
+/// The song the lyrics are for.
+#[derive(Debug, Clone, PartialEq)]
+struct Song {
+    /// Identifies it: the file, or the stream and what it announced.
+    key: String,
+    file: Option<PathBuf>,
+    stream: bool,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    duration: Option<Duration>,
+    /// For the window's heading.
+    display: String,
+}
+
+impl Song {
+    fn of(track: &Track) -> Song {
+        let (key, file, stream) = match &track.location {
+            Location::File(path) => (path.display().to_string(), Some(path.clone()), false),
+            Location::Url(url) => (
+                format!("{url}\n{}", track.title.as_deref().unwrap_or_default()),
+                None,
+                true,
+            ),
+        };
+        Song {
+            key,
+            file,
+            stream,
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration: track.duration,
+            display: track.display_title(),
+        }
+    }
+
+    /// Artist and title to search for. A stream's announcement reads "Artist - Title".
+    fn artist_and_title(&self) -> Option<(String, String)> {
+        let clean = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+        match (&self.artist, &self.title) {
+            (Some(artist), Some(title)) => Some((clean(artist)?, clean(title)?)),
+            (None, Some(title)) => {
+                let (artist, title) = title.split_once(" - ")?;
+                Some((clean(artist)?, clean(title)?))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The outcome of a lookup.
+#[derive(Debug, Clone, PartialEq)]
+enum Lookup {
+    Lyrics {
+        lyrics: Lyrics,
+        source: String,
+    },
+    Instrumental,
+    NotFound,
+    /// Nothing to search with (e.g. a stream that has not named the song yet).
+    Unknown(String),
+    Failed(String),
+}
+
+/// A song as LRCLIB describes it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Record {
+    duration: f64,
+    instrumental: bool,
+    plain_lyrics: Option<String>,
+    synced_lyrics: Option<String>,
+}
+
+impl Record {
+    fn found(&self) -> Lookup {
+        if self.instrumental {
+            return Lookup::Instrumental;
+        }
+        for text in [&self.synced_lyrics, &self.plain_lyrics]
+            .into_iter()
+            .flatten()
+        {
+            let lyrics = Lyrics::parse(text);
+            if !lyrics.is_empty() {
+                return Lookup::Lyrics {
+                    lyrics,
+                    source: "Lyrics: LRCLIB".into(),
+                };
+            }
+        }
+        Lookup::NotFound
+    }
+}
+
+/// Looks up lyrics for the playing song while the lyrics window is open, and builds what
+/// the window shows.
+pub struct LyricsFinder {
+    client: Client,
+    /// LRCLIB answers, kept for good.
+    store: Option<Cache>,
+    offsets: Offsets,
+    jobs: Jobs<Lookup>,
+    pending: Option<JobId>,
+    active: bool,
+    song: Option<Song>,
+    found: Option<Lookup>,
+    view: LyricsView,
+}
+
+impl LyricsFinder {
+    pub fn new(client: Client, config_dir: Option<&Path>) -> Self {
+        LyricsFinder {
+            client,
+            store: config_dir.map(|d| Cache::new(d.join("lyrics"))),
+            offsets: Offsets::load(config_dir.map(|d| d.join("lyrics-offsets.txt"))),
+            jobs: Jobs::new(),
+            pending: None,
+            active: false,
+            song: None,
+            found: None,
+            view: LyricsView::default(),
+        }
+    }
+
+    /// The lyrics window opened or closed. Nothing is looked up while it is closed.
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    /// The song that is playing (or selected); looks up its lyrics when it changed.
+    pub fn update(&mut self, track: Option<&Track>) {
+        if !self.active {
+            return;
+        }
+        let song = track.map(Song::of);
+        if song.as_ref().map(|s| &s.key) == self.song.as_ref().map(|s| &s.key) {
+            // The same song; its title may have arrived from the tags meanwhile.
+            if let (Some(new), Some(old)) = (&song, &mut self.song)
+                && new.display != old.display
+            {
+                old.display.clone_from(&new.display);
+                self.rebuild();
+            }
+            return;
+        }
+        self.song = song;
+        self.lookup(false);
+    }
+
+    /// Looks the song up again, skipping LRCLIB answers kept from before.
+    pub fn search_again(&mut self) {
+        self.lookup(true);
+    }
+
+    fn lookup(&mut self, fresh: bool) {
+        self.found = None;
+        self.pending = None;
+        if let Some(song) = self.song.clone() {
+            let client = self.client.clone();
+            let store = self.store.clone();
+            self.pending = Some(
+                self.jobs
+                    .spawn(move || find(&client, store.as_ref(), &song, fresh)),
+            );
+        }
+        self.rebuild();
+    }
+
+    /// Picks up finished lookups. Call regularly.
+    pub fn poll(&mut self) {
+        for (id, found) in self.jobs.poll() {
+            if Some(id) == self.pending {
+                self.pending = None;
+                self.found = Some(found);
+                self.rebuild();
+            }
+        }
+    }
+
+    /// Moves the current song's lyrics by `delta_ms` (positive: later); 0 resets.
+    pub fn adjust_offset(&mut self, delta_ms: i32) {
+        let Some(song) = &self.song else {
+            return;
+        };
+        let offset = if delta_ms == 0 {
+            0
+        } else {
+            (self.offsets.get(&song.key) + delta_ms).clamp(-60_000, 60_000)
+        };
+        self.offsets.set(&song.key, offset);
+        self.rebuild();
+    }
+
+    pub fn view(&self) -> LyricsView {
+        self.view.clone()
+    }
+
+    /// Rebuilds the window's view after anything changed.
+    fn rebuild(&mut self) {
+        let song = self.song.as_ref();
+        let offset_ms = song.map_or(0, |s| self.offsets.get(&s.key));
+        let (lines, status): (Rc<[LyricLine]>, String) = match (&self.found, song) {
+            (_, None) => (Rc::new([]), "Nothing is playing".into()),
+            (None, Some(_)) if self.pending.is_some() => (Rc::new([]), "Searching...".into()),
+            (None, Some(_)) => (Rc::new([]), String::new()),
+            (Some(found), Some(song)) => match found {
+                Lookup::Lyrics { lyrics, source } => {
+                    let lyrics = if song.stream {
+                        lyrics.unsynced()
+                    } else {
+                        lyrics.clone()
+                    };
+                    (shifted(&lyrics, offset_ms), source.clone())
+                }
+                Lookup::Instrumental => (Rc::new([]), "Instrumental".into()),
+                Lookup::NotFound => (Rc::new([]), "No lyrics found".into()),
+                Lookup::Unknown(why) | Lookup::Failed(why) => (Rc::new([]), why.clone()),
+            },
+        };
+        self.view = LyricsView {
+            lines,
+            revision: self.view.revision + 1,
+            title: song.map(|s| s.display.clone()).unwrap_or_default(),
+            status,
+            offset_ms,
+        };
+    }
+}
+
+/// The lines with `offset_ms` added to their times.
+fn shifted(lyrics: &Lyrics, offset_ms: i32) -> Rc<[LyricLine]> {
+    lyrics
+        .lines
+        .iter()
+        .map(|l| LyricLine {
+            time: l.time.map(|t| {
+                let ms = t.as_millis() as i64 + i64::from(offset_ms);
+                Duration::from_millis(ms.max(0) as u64)
+            }),
+            text: l.text.clone(),
+        })
+        .collect()
+}
+
+/// Runs the lookup chain (on a worker thread).
+fn find(client: &Client, store: Option<&Cache>, song: &Song, fresh: bool) -> Lookup {
+    let mut song = song.clone();
+    if let Some(path) = song.file.clone() {
+        if let Some(lyrics) = lrc_beside(&path) {
+            return Lookup::Lyrics {
+                lyrics,
+                source: "Lyrics: .lrc file".into(),
+            };
+        }
+        if let Ok(info) = ampli_audio::probe(&path) {
+            if let Some(lyrics) = info.lyrics.as_deref().map(Lyrics::parse)
+                && !lyrics.is_empty()
+            {
+                return Lookup::Lyrics {
+                    lyrics,
+                    source: "Lyrics: tags".into(),
+                };
+            }
+            // The tags know the song better than a title made from the file name.
+            song.title = info.title.or(song.title);
+            song.artist = info.artist.or(song.artist);
+            song.album = info.album.or(song.album);
+            song.duration = info.duration.or(song.duration);
+        }
+        // Untagged files are often named "Artist - Title.mp3".
+        if song.artist_and_title().is_none()
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            song.artist = None;
+            song.title = Some(stem.to_owned());
+        }
+    }
+    let Some((artist, title)) = song.artist_and_title() else {
+        return Lookup::Unknown(if song.stream {
+            "Waiting for the station to name the song".into()
+        } else {
+            "No artist and title to search for".into()
+        });
+    };
+    // A stream's song started some time ago, so its length says nothing.
+    let duration = (!song.stream).then_some(song.duration).flatten();
+    let album = song.album.as_deref();
+    lrclib(
+        client,
+        store,
+        LRCLIB,
+        (&artist, &title, album),
+        duration,
+        fresh,
+    )
+}
+
+/// `song.lrc` (or `.LRC`) next to `song.mp3`.
+fn lrc_beside(path: &Path) -> Option<Lyrics> {
+    ["lrc", "LRC", "Lrc"].iter().find_map(|ext| {
+        let bytes = std::fs::read(path.with_extension(ext)).ok()?;
+        Some(Lyrics::parse(&decode_text(&bytes))).filter(|l| !l.is_empty())
+    })
+}
+
+/// Asks LRCLIB (at `base`) about (artist, title, album), or uses its answer kept from before.
+fn lrclib(
+    client: &Client,
+    store: Option<&Cache>,
+    base: &str,
+    (artist, title, album): (&str, &str, Option<&str>),
+    duration: Option<Duration>,
+    fresh: bool,
+) -> Lookup {
+    let secs = duration.map(|d| d.as_secs_f64().round() as u64);
+    // The store keeps its key on one line: build it like a URL.
+    let (artist_key, title_key) = (artist.to_lowercase(), title.to_lowercase());
+    let album_key = album.unwrap_or_default().to_lowercase();
+    let secs_key = secs.map(|s| s.to_string()).unwrap_or_default();
+    let key = url_with_query(
+        "lrclib:",
+        &[
+            ("artist", &artist_key),
+            ("title", &title_key),
+            ("album", &album_key),
+            ("duration", &secs_key),
+        ],
+    );
+    if !fresh && let Some(found) = store.and_then(|s| stored(s, &key)) {
+        return found;
+    }
+    if !client.is_online() {
+        return Lookup::Failed("Online services are off".into());
+    }
+    let found = match lrclib_fetch(client, base, (artist, title, album), secs) {
+        Ok(found) => found,
+        Err(NetError::Offline) => return Lookup::Failed("Online services are off".into()),
+        Err(e) => return Lookup::Failed(format!("Lyrics lookup failed: {e}")),
+    };
+    if let Some(store) = store {
+        let body = match &found {
+            Lookup::Lyrics { lyrics, .. } => format!("lyrics\n{}", lyrics.to_lrc()),
+            Lookup::Instrumental => "instrumental".into(),
+            _ => "none".into(),
+        };
+        store.put(&key, &body);
+    }
+    found
+}
+
+/// A kept answer; "not found" ones only for a while.
+fn stored(store: &Cache, key: &str) -> Option<Lookup> {
+    let body = store.get(key, None)?;
+    match body
+        .split_once('\n')
+        .map_or((body.as_str(), ""), |(k, v)| (k, v))
+    {
+        ("lyrics", text) => Some(Lookup::Lyrics {
+            lyrics: Lyrics::parse(text),
+            source: "Lyrics: LRCLIB".into(),
+        }),
+        ("instrumental", _) => Some(Lookup::Instrumental),
+        ("none", _) => store
+            .get(key, Some(RETRY_NOT_FOUND))
+            .map(|_| Lookup::NotFound),
+        _ => None,
+    }
+}
+
+/// The exact match first (artist, title, album, duration); failing that, the best search
+/// result.
+fn lrclib_fetch(
+    client: &Client,
+    base: &str,
+    (artist, title, album): (&str, &str, Option<&str>),
+    secs: Option<u64>,
+) -> Result<Lookup, NetError> {
+    let secs_text = secs.map(|s| s.to_string());
+    let mut query = vec![("artist_name", artist), ("track_name", title)];
+    if let Some(album) = album.filter(|a| !a.trim().is_empty()) {
+        query.push(("album_name", album));
+    }
+    if let Some(s) = &secs_text {
+        query.push(("duration", s));
+    }
+    let parse = |text: &str| {
+        serde_json::from_str::<Record>(text).map_err(|e| NetError::Parse(e.to_string()))
+    };
+    match client.get_parsed(
+        &url_with_query(&format!("{base}/api/get"), &query),
+        None,
+        parse,
+    ) {
+        Ok(record) => {
+            let found = record.found();
+            if found != Lookup::NotFound {
+                return Ok(found);
+            }
+        }
+        Err(NetError::Status(404)) => {}
+        Err(e) => return Err(e),
+    }
+    let search = [("artist_name", artist), ("track_name", title)];
+    let records: Vec<Record> = client.get_parsed(
+        &url_with_query(&format!("{base}/api/search"), &search),
+        None,
+        |text| serde_json::from_str(text).map_err(|e| NetError::Parse(e.to_string())),
+    )?;
+    Ok(best_match(&records, secs))
+}
+
+/// The search result to use: one of about the right length, synced lyrics preferred, then
+/// the closest length.
+fn best_match(records: &[Record], secs: Option<u64>) -> Lookup {
+    let off = |r: &Record| secs.map_or(0.0, |s| (r.duration - s as f64).abs());
+    records
+        .iter()
+        .filter(|r| off(r) <= DURATION_SLACK)
+        .filter(|r| r.found() != Lookup::NotFound)
+        .min_by(|a, b| {
+            let unsynced = |r: &Record| r.synced_lyrics.as_deref().is_none_or(str::is_empty);
+            (unsynced(a), off(a))
+                .partial_cmp(&(unsynced(b), off(b)))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map_or(Lookup::NotFound, Record::found)
+}
+
+/// Per-song lyrics offsets, kept in a text file: one "milliseconds<TAB>song" per line.
+struct Offsets {
+    path: Option<PathBuf>,
+    map: HashMap<String, i32>,
+}
+
+impl Offsets {
+    fn load(path: Option<PathBuf>) -> Offsets {
+        let map = path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| {
+                        let (ms, key) = line.split_once('\t')?;
+                        Some((unescape(key), ms.trim().parse().ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Offsets { path, map }
+    }
+
+    fn get(&self, key: &str) -> i32 {
+        self.map.get(key).copied().unwrap_or(0)
+    }
+
+    fn set(&mut self, key: &str, offset_ms: i32) {
+        if offset_ms == 0 {
+            self.map.remove(key);
+        } else {
+            self.map.insert(key.to_owned(), offset_ms);
+        }
+        let Some(path) = &self.path else {
+            return;
+        };
+        let mut lines: Vec<String> = self
+            .map
+            .iter()
+            .map(|(key, ms)| format!("{ms}\t{}", escape(key)))
+            .collect();
+        lines.sort();
+        let mut text = lines.join("\n");
+        text.push('\n');
+        if let Err(e) = write_atomically(path, text.as_bytes()) {
+            eprintln!("cannot save {}: {e}", path.display());
+        }
+    }
+}
+
+/// Song keys of streams hold a line break.
+fn escape(key: &str) -> String {
+    key.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, c == '\\') {
+            (_, true) => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            },
+            (c, false) => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ampli-lyrics-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn wait(finder: &mut LyricsFinder) {
+        for _ in 0..500 {
+            finder.poll();
+            if finder.pending.is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("lookup did not finish");
+    }
+
+    fn file_track(path: &Path) -> Track {
+        Track::new(Location::File(path.to_owned()))
+    }
+
+    #[test]
+    fn an_lrc_file_beside_the_song_wins() {
+        let dir = temp_dir("lrc");
+        let song = dir.join("song.mp3");
+        std::fs::write(&song, b"not really audio").unwrap();
+        std::fs::write(dir.join("song.lrc"), "[00:01.00]Hello\n[00:02.00]World").unwrap();
+        let client = Client::new(None);
+        client.set_online(false);
+        let mut finder = LyricsFinder::new(client, Some(&dir));
+        finder.update(Some(&file_track(&song)));
+        assert!(
+            finder.view().lines.is_empty(),
+            "nothing while the window is closed"
+        );
+        finder.set_active(true);
+        finder.update(Some(&file_track(&song)));
+        assert_eq!(finder.view().status, "Searching...");
+        wait(&mut finder);
+        let view = finder.view();
+        assert_eq!(view.lines.len(), 2);
+        assert_eq!(view.status, "Lyrics: .lrc file");
+        assert_eq!(view.lines[0].time, Some(Duration::from_secs(1)));
+
+        // Offsets move the lines and are kept between runs.
+        finder.adjust_offset(100);
+        finder.adjust_offset(100);
+        assert_eq!(
+            finder.view().lines[0].time,
+            Some(Duration::from_millis(1200))
+        );
+        assert_eq!(finder.view().offset_ms, 200);
+        let again = Offsets::load(Some(dir.join("lyrics-offsets.txt")));
+        assert_eq!(again.get(&song.display().to_string()), 200);
+        finder.adjust_offset(0);
+        assert_eq!(finder.view().offset_ms, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_names_and_offline() {
+        let dir = temp_dir("offline");
+        let client = Client::new(None);
+        client.set_online(false);
+        let mut finder = LyricsFinder::new(client, Some(&dir));
+        finder.set_active(true);
+
+        let mut stream = Track::new(Location::Url("http://radio/".into()));
+        stream.title = Some("Radio One".into());
+        finder.update(Some(&stream));
+        wait(&mut finder);
+        assert_eq!(
+            finder.view().status,
+            "Waiting for the station to name the song"
+        );
+
+        stream.title = Some("Some Artist - Some Song".into());
+        finder.update(Some(&stream));
+        wait(&mut finder);
+        assert_eq!(finder.view().status, "Online services are off");
+
+        // An untagged file: the name says who and what, if it reads "Artist - Title".
+        for (name, status) in [
+            ("Some Artist - Some Song.wav", "Online services are off"),
+            ("track01.wav", "No artist and title to search for"),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"not audio").unwrap();
+            finder.update(Some(&file_track(&path)));
+            wait(&mut finder);
+            assert_eq!(finder.view().status, status, "{name}");
+        }
+
+        finder.update(None);
+        assert_eq!(finder.view().status, "Nothing is playing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Answers requests on a local port: 404 for `/api/get`, `search` for `/api/search`.
+    fn serve(search: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&paths);
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let mut request = [0u8; 4096];
+                let n = socket.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+                let (status, body) = if path.starts_with("/api/get") {
+                    ("404 Not Lookup", r#"{"name":"TrackNotFound"}"#)
+                } else {
+                    ("200 OK", search)
+                };
+                seen.lock().unwrap().push(path);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes());
+            }
+        });
+        (base, paths)
+    }
+
+    #[test]
+    fn search_results_prefer_synced_lyrics_of_the_right_length() {
+        let records: Vec<Record> = serde_json::from_str(
+            r#"[
+            {"duration":200.0,"instrumental":false,"plainLyrics":"wrong length","syncedLyrics":"[00:01.00]x"},
+            {"duration":181.0,"instrumental":false,"plainLyrics":"plain only","syncedLyrics":null},
+            {"duration":183.0,"instrumental":false,"plainLyrics":"a","syncedLyrics":"[00:01.00]synced"},
+            {"duration":180.0,"instrumental":true,"plainLyrics":null,"syncedLyrics":null}
+        ]"#,
+        )
+        .unwrap();
+        let Lookup::Lyrics { lyrics, .. } = best_match(&records, Some(180)) else {
+            panic!("found");
+        };
+        assert_eq!(lyrics.lines[0].text, "synced");
+        assert_eq!(best_match(&records, Some(300)), Lookup::NotFound);
+        assert_eq!(best_match(&records[3..], Some(180)), Lookup::Instrumental);
+    }
+
+    #[test]
+    fn lrclib_answers_are_kept() {
+        let (base, paths) = serve(
+            r#"[{"duration":181.0,"instrumental":false,"plainLyrics":"Hello","syncedLyrics":"[00:03.00]Hello"}]"#,
+        );
+        let dir = temp_dir("store");
+        let store = Cache::new(dir.join("lyrics"));
+        let client = Client::new(None);
+        let found = lrclib_at(&base, &client, &store, false);
+        assert!(matches!(found, Lookup::Lyrics { .. }), "{found:?}");
+        {
+            let paths = paths.lock().unwrap();
+            assert_eq!(paths.len(), 2);
+            assert!(paths[0].starts_with(
+                "/api/get?artist_name=Some%20Artist&track_name=Song&album_name=Album&duration=180"
+            ));
+            assert!(paths[1].starts_with("/api/search?artist_name=Some%20Artist&track_name=Song"));
+        }
+        // Kept: no requests the second time, unless searching again.
+        assert_eq!(lrclib_at(&base, &client, &store, false), found);
+        assert_eq!(paths.lock().unwrap().len(), 2);
+        lrclib_at(&base, &client, &store, true);
+        assert_eq!(paths.lock().unwrap().len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real lookup, against a local server.
+    fn lrclib_at(base: &str, client: &Client, store: &Cache, fresh: bool) -> Lookup {
+        let song = ("Some Artist", "Song", Some("Album"));
+        let duration = Some(Duration::from_secs(180));
+        lrclib(client, Some(store), base, song, duration, fresh)
+    }
+
+    #[test]
+    fn stream_lyrics_are_unsynced_and_keys_escape() {
+        let lyrics = Lyrics::parse("[00:01.00]a\n[00:02.00]b");
+        assert!(!lyrics.unsynced().synced());
+        let key = "http://x/\nArtist - Song \\ live";
+        assert_eq!(unescape(&escape(key)), key);
+        assert!(!escape(key).contains('\n'));
+        let mut track = Track::new(Location::Url("http://x/".into()));
+        track.title = Some("Artist - Song - Live".into());
+        assert_eq!(
+            Song::of(&track).artist_and_title(),
+            Some(("Artist".into(), "Song - Live".into()))
+        );
+    }
+
+    /// Asks the real LRCLIB. Run by hand: `cargo test -p ampli live_lrclib -- --ignored`.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_lrclib() {
+        let client = Client::new(None);
+        for (song, secs) in [
+            (
+                ("Queen", "Bohemian Rhapsody", Some("A Night at the Opera")),
+                Some(355),
+            ),
+            (("Daft Punk", "Get Lucky", None), None),
+            (("Nobody Ever", "No Such Song Here 12345", None), Some(100)),
+        ] {
+            let duration = secs.map(Duration::from_secs);
+            let found = lrclib(&client, None, LRCLIB, song, duration, true);
+            match &found {
+                Lookup::Lyrics { lyrics, .. } => println!(
+                    "{song:?}: {} lines, synced {}, first {:?}",
+                    lyrics.lines.len(),
+                    lyrics.synced(),
+                    lyrics.lines.first().map(|l| (&l.time, &l.text))
+                ),
+                other => println!("{song:?}: {other:?}"),
+            }
+        }
+    }
+}

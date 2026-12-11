@@ -239,3 +239,47 @@ fn render_browser_snapshots() {
         save("browser-shade", &render(&browser, &skin, &view), 3).display()
     );
 }
+
+#[test]
+fn render_lyrics_snapshots() {
+    let skin = Skin::builtin();
+    let mut view = view();
+    view.lyrics = ampli_ui::lyrics_window::sample_view();
+    view.position = Duration::from_secs(22);
+    view.duration = Some(Duration::from_secs(40));
+    let mut lyrics = ampli_ui::LyricsWindow::new();
+    lyrics.set_focused(true);
+    lyrics.height_steps = 1;
+    println!(
+        "{}",
+        save("lyrics", &render(&lyrics, &skin, &view), 2).display()
+    );
+    let mut plain = view.clone();
+    plain.lyrics.lines = plain
+        .lyrics
+        .lines
+        .iter()
+        .map(|l| ampli_core::LyricLine {
+            time: None,
+            text: l.text.clone(),
+        })
+        .collect();
+    plain.lyrics.status = "Lyrics: tags".into();
+    println!(
+        "{}",
+        save("lyrics-plain", &render(&lyrics, &skin, &plain), 2).display()
+    );
+    let mut none = view.clone();
+    none.lyrics = Default::default();
+    none.lyrics.title = "Example Artist - Kitchen Song".into();
+    none.lyrics.status = "No lyrics found".into();
+    println!(
+        "{}",
+        save("lyrics-none", &render(&lyrics, &skin, &none), 2).display()
+    );
+    lyrics.shade = true;
+    println!(
+        "{}",
+        save("lyrics-shade", &render(&lyrics, &skin, &view), 3).display()
+    );
+}

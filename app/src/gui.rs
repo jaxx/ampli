@@ -18,6 +18,7 @@ use ampli_ui::{
 use ampli_vis::{Analyzer, VisFrame};
 
 use crate::browser::{Browser, Outcome, Source};
+use crate::lyrics::LyricsFinder;
 use crate::media::{MediaCommand, MediaKeys, MediaState};
 use crate::radio::RadioBrowser;
 use crate::session::{Notice, Reorder, Session};
@@ -48,6 +49,7 @@ pub struct Gui {
     window: Option<*mut c_void>,
     media: Option<MediaKeys>,
     browser: Browser,
+    lyrics: LyricsFinder,
 }
 
 /// The HTTP client for online services, caching in the config folder's `cache` folder.
@@ -77,6 +79,8 @@ impl Gui {
         config_dir: Option<&Path>,
     ) -> Self {
         let rate = session.player.output_format().0;
+        // One client: the online switch in the preferences covers both.
+        let client = online_client(config_dir);
         let mut gui = Gui {
             session,
             eq_auto,
@@ -92,7 +96,8 @@ impl Gui {
             message: None,
             window: None,
             media: None,
-            browser: Browser::new(online_client(config_dir), online_sources(config_dir)),
+            browser: Browser::new(client.clone(), online_sources(config_dir)),
+            lyrics: LyricsFinder::new(client, config_dir),
         };
         gui.rebuild_presets();
         gui.apply_prefs();
@@ -400,6 +405,12 @@ impl Controller for Gui {
         };
         // Show the audible track, or the selected one when stopped.
         let entry_id = status.track.or_else(|| session.playlist.current_id());
+        self.lyrics.poll();
+        self.lyrics.update(
+            entry_id
+                .and_then(|id| session.playlist.get(id))
+                .map(|e| &e.track),
+        );
         let mut title = match entry_id.and_then(|id| session.playlist.get(id).map(|e| (id, e))) {
             Some((id, entry)) => {
                 let number = session.playlist.index_of(id).map_or(0, |i| i + 1);
@@ -472,6 +483,7 @@ impl Controller for Gui {
             vis,
             media_keys_handled: self.media.is_some(),
             browser,
+            lyrics: self.lyrics.view(),
         }
     }
 
@@ -586,6 +598,9 @@ impl Controller for Gui {
             }
             Action::BrowserBack => self.browser.back(),
             Action::BrowserCommand { row, command } => self.browser.command(row, &command),
+            Action::LyricsOffset(delta) => self.lyrics.adjust_offset(delta),
+            Action::LyricsResetOffset => self.lyrics.adjust_offset(0),
+            Action::LyricsSearchAgain => self.lyrics.search_again(),
 
             // Window actions are handled by the UI.
             Action::LoadSkin
@@ -601,6 +616,7 @@ impl Controller for Gui {
             | Action::ToggleEqualizer
             | Action::TogglePlaylist
             | Action::ToggleBrowser
+            | Action::ToggleLyrics
             | Action::DragWindow
             | Action::ResizeWindow
             | Action::OpenMenu(_) => {}
@@ -652,6 +668,7 @@ impl Controller for Gui {
             | MenuKind::Visualizer
             | MenuKind::PlaylistItems
             | MenuKind::BrowserItems
+            | MenuKind::Lyrics
             | MenuKind::Skins => Vec::new(),
         }
     }
@@ -682,6 +699,10 @@ impl Controller for Gui {
 
     fn notify(&mut self, message: String) {
         self.show_message(message);
+    }
+
+    fn lyrics_shown(&mut self, open: bool) {
+        self.lyrics.set_active(open);
     }
 
     fn browser_shown(&mut self) {

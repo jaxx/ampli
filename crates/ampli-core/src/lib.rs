@@ -1,14 +1,17 @@
-//! Pure player logic for ampli: playlist model, playlist file formats and equalizer settings.
+//! Pure player logic for ampli: playlist model, playlist file formats, equalizer settings and
+//! lyrics.
 //!
 //! This crate does no I/O so it can be unit-tested in isolation.
 
 mod eq;
 mod eq_preset;
+mod lyrics;
 mod playlist;
 mod playlist_file;
 
 pub use eq::{EQ_BANDS_HZ, EQ_MAX_DB, EqSettings};
 pub use eq_preset::{EqPreset, EqfError, builtin_presets, parse_eqf, write_eqf};
+pub use lyrics::{LyricLine, Lyrics};
 pub use playlist::{Advance, Entry, EntryId, Location, Origin, Playlist, RepeatMode, Track};
 pub use playlist_file::{PlaylistFormat, decode_text, parse_m3u, parse_pls, write_m3u, write_pls};
 

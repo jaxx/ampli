@@ -9,6 +9,7 @@ mod browser;
 mod cli;
 mod console;
 mod gui;
+mod lyrics;
 mod media;
 mod radio;
 mod session;
@@ -31,9 +32,9 @@ fn usage() -> String {
          Opens the player window. Drop audio files, folders or .wsz skins on it.\n\
          Keys: z/x/c/v/b previous/play/pause/stop/next, arrows seek and volume,\n\
          s shuffle, r repeat, Alt+G equalizer, Alt+E playlist, Alt+B station browser,\n\
-         Ctrl+D double size, Ctrl+W windowshade, Ctrl+L internet stream, Ctrl+P\n\
-         preferences. Right-click any window for more. Settings and the playlist are\n\
-         kept between runs.\n\n\
+         Alt+Y lyrics, Ctrl+D double size, Ctrl+W windowshade, Ctrl+L internet stream,\n\
+         Ctrl+P preferences. Right-click any window for more. Settings and the playlist\n\
+         are kept between runs.\n\n\
          --cli runs the line-based player instead.\n\n{}",
         ampli_core::VERSION,
         cli::HELP

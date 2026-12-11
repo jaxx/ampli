@@ -14,5 +14,12 @@ pub use client::{Client, NetError, agent};
 pub use jobs::{JobId, Jobs};
 pub use url::{encode_component, url_with_query};
 
-/// The `User-Agent` ampli sends with every request.
-pub const USER_AGENT: &str = concat!("ampli/", env!("CARGO_PKG_VERSION"));
+/// The `User-Agent` ampli sends with every request: name, version and homepage, as the
+/// services ask (e.g. "ampli/0.1.0 (https://github.com/...)").
+pub const USER_AGENT: &str = concat!(
+    "ampli/",
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
+);

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use ampli_core::{EntryId, EqSettings};
+use ampli_core::{EntryId, EqSettings, LyricLine};
 use ampli_vis::{VisFrame, VisSettings};
 
 /// Playback state as the UI shows it.
@@ -103,6 +103,7 @@ pub struct View {
     /// them: the windows ignore media keys of their own.
     pub media_keys_handled: bool,
     pub browser: BrowserView,
+    pub lyrics: LyricsView,
 }
 
 /// One line of the browser's result list.
@@ -136,6 +137,29 @@ pub struct BrowserView {
     pub can_go_back: bool,
 }
 
+/// What the lyrics window shows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LyricsView {
+    /// The lyrics, with the offset already applied to synced times. Empty while searching
+    /// or when there are none.
+    pub lines: Rc<[LyricLine]>,
+    /// Changes whenever `lines` are replaced (another song, or another offset).
+    pub revision: u64,
+    /// The song, e.g. "Artist - Title".
+    pub title: String,
+    /// Where the lyrics came from, or why there are none ("Searching...", "No lyrics found").
+    pub status: String,
+    /// The offset applied to the lines, in milliseconds; positive shows them later.
+    pub offset_ms: i32,
+}
+
+impl LyricsView {
+    /// Whether the lines have times to follow.
+    pub fn synced(&self) -> bool {
+        self.lines.first().is_some_and(|l| l.time.is_some())
+    }
+}
+
 /// Popup menus. Their items come from [`crate::Controller::menu`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuKind {
@@ -154,6 +178,8 @@ pub enum MenuKind {
     Skins,
     /// Right click on browser results.
     BrowserItems,
+    /// Right click on the lyrics window.
+    Lyrics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +276,13 @@ pub enum Action {
         command: String,
     },
 
+    // Lyrics.
+    /// Moves the lyrics of the playing song by this many milliseconds (positive: later).
+    LyricsOffset(i32),
+    LyricsResetOffset,
+    /// Looks the lyrics up again, bypassing what was found or cached before.
+    LyricsSearchAgain,
+
     // Handled by the windowing layer itself:
     Close,
     Minimize,
@@ -259,6 +292,7 @@ pub enum Action {
     ToggleEqualizer,
     TogglePlaylist,
     ToggleBrowser,
+    ToggleLyrics,
     /// Start moving the window the action came from (with docking).
     DragWindow,
     /// Start resizing the window the action came from.

@@ -270,16 +270,24 @@ there and the "Add URL" box (Ctrl+L) offers it from the clipboard. If that chang
 to Radio Browser (the `Source` trait from 7.0 makes that a small addition).
 
 #### 7.2 Synced lyrics and lyrics window
-- [ ] Lyrics lookup order: a `.lrc` file next to the audio file → embedded tags (synced `SYLT`, unsynced
-      `USLT`/`LYRICS`) → [LRCLIB](https://lrclib.net) (open, no API key; match on title, artist, album, duration)
-- [ ] LRC parser: `[mm:ss.xx]` timestamps, several timestamps per line, `[offset:]`; unsynced text as a fallback
-- [ ] Fetched lyrics are cached locally (config folder) and never redistributed
-- [ ] **Lyrics window**: a skinned, dockable window (same style as the playlist window), current line highlighted
-      and kept centered, smooth scrolling, click a line to seek there, resizable, shade mode showing just the
-      current line, Alt+Y to toggle
-- [ ] Offset adjustment (± 0.1 s) per track, remembered; "no lyrics found" and "search again" in its menu
-- [ ] Optional: the current lyric line in the main window's scrolling title
-- [ ] Streams: best-effort unsynced lyrics from the ICY title (song start time is unknown)
+Done: parser in `ampli-core/src/lyrics.rs`, embedded tags in `ampli-audio`, lookup in `app/src/lyrics.rs`,
+window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and in the app with a test song.
+- [x] Lyrics lookup order: a `.lrc` file next to the audio file → embedded tags (synced `SYLT`, decoded by ampli;
+      unsynced `USLT`/`LYRICS`/`UNSYNCEDLYRICS`, which may hold LRC) → [LRCLIB](https://lrclib.net): the exact
+      match on artist, title, album and duration first, then the best search result (right length, synced
+      preferred). Untagged files named "Artist - Title" are looked up by their name
+- [x] LRC parser: `[mm:ss.xx]` timestamps, several timestamps per line, `[offset:]`, word times stripped; unsynced
+      text as a fallback
+- [x] LRCLIB answers are kept in the config folder's `lyrics` folder (only on this computer); "not found" is asked
+      again after a week. Nothing is looked up while the lyrics window is closed or online services are off
+- [x] **Lyrics window**: dockable, in the dialogs' style like the browser, current line highlighted and gliding to
+      the middle, sung lines dimmed, long lines wrapped, click a line to seek there, wheel or scroll bar to look
+      around (it follows the song again after 4 s), resizable, shade mode showing just the current line, Alt+Y
+- [x] Offset adjustment (± 0.1 s) per song with the window's -/+ buttons or its menu, kept in
+      `lyrics-offsets.txt`; "No lyrics found" / "Instrumental" shown in the window, "Search again" in its menu
+- [ ] Optional, not done: the current lyric line in the main window's scrolling title
+- [x] Streams: unsynced lyrics for the station's "Artist - Title" announcement (song start time is unknown)
+- Also: the `User-Agent` now carries the homepage ("ampli/0.1.0 (https://github.com/jaxx/ampli)"), as LRCLIB asks
 
 #### 7.3 Podcasts
 - [ ] Subscribe by feed URL; OPML import/export

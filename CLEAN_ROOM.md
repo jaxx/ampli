@@ -44,3 +44,7 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-10 | Spectrum analysis, band layout, falloff and peaks; oscilloscope drawing; crossfade; ReplayGain math; dialogs | Original (`ampli-vis`, `ampli-audio`, `main_window.rs`, `dialog.rs`); ReplayGain tag meaning from the public ReplayGain specification |
 | 2026-12-11 | Radio Browser API: server discovery, endpoints, station fields, click and vote etiquette (`app/src/radio.rs`) | Public API docs, `api.radio-browser.info` and `docs.radio-browser.info` |
 | 2026-12-11 | Browser window, `ampli-net` client and cache, `#AMPLI-ORIGIN` playlist lines | Original |
+| 2026-12-11 | LRC lyrics format (`[mm:ss.xx]` times, `[offset:]`, word times) (`ampli-core/src/lyrics.rs`) | Publicly documented format |
+| 2026-12-11 | ID3v2 `SYLT` frame layout (`ampli-audio/src/decoder.rs`) | Public ID3v2.4 frames specification |
+| 2026-12-11 | LRCLIB API: `/api/get`, `/api/search`, record fields, client identification (`app/src/lyrics.rs`) | Public API docs, `lrclib.net/docs` |
+| 2026-12-11 | Lyrics window, lookup order, lyrics store and offsets | Original |

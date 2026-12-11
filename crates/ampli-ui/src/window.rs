@@ -18,6 +18,7 @@ use crate::browser_window::BrowserWindow;
 use crate::dialog::{PrefsWindow, PromptWindow};
 use crate::dock;
 use crate::eq_window::EqWindow;
+use crate::lyrics_window::LyricsWindow;
 use crate::main_window::MainWindow;
 use crate::menu::{Menu, MenuItem};
 use crate::playlist_window::PlaylistWindow;
@@ -55,6 +56,9 @@ pub trait Controller {
     fn browser_shown(&mut self) {}
     /// Extra entries for the right-click menu of these browser rows (the source's own
     /// commands).
+    /// The lyrics window was shown (`true`) or hidden: lyrics are only looked up while it
+    /// is open.
+    fn lyrics_shown(&mut self, _open: bool) {}
     fn browser_commands(&mut self, _rows: &[usize]) -> Vec<MenuItem> {
         Vec::new()
     }
@@ -90,6 +94,11 @@ pub struct Layout {
     pub browser_shade: bool,
     /// Browser size beyond the minimum, in resize steps.
     pub browser_size: (i32, i32),
+    pub lyrics_position: Option<(i32, i32)>,
+    pub lyrics_open: bool,
+    pub lyrics_shade: bool,
+    /// Lyrics window size beyond the minimum, in resize steps.
+    pub lyrics_size: (i32, i32),
     /// The skin in use; `None` is the built-in one.
     pub skin: Option<PathBuf>,
 }
@@ -113,6 +122,9 @@ pub fn run<C: Controller>(
     let mut browser = BrowserWindow::new();
     browser.shade = layout.browser_shade;
     (browser.width_steps, browser.height_steps) = layout.browser_size;
+    let mut lyrics = LyricsWindow::new();
+    lyrics.shade = layout.lyrics_shade;
+    (lyrics.width_steps, lyrics.height_steps) = layout.lyrics_size;
     let mut app = App {
         controller,
         skin,
@@ -124,8 +136,9 @@ pub fn run<C: Controller>(
         prompt: PromptWindow::new(),
         browser,
         browser_wanted: false,
-        hosts: [None, None, None, None, None, None],
-        open: [true, false, false, false, false, false],
+        lyrics,
+        hosts: [None, None, None, None, None, None, None],
+        open: [true, false, false, false, false, false, false],
         popup: None,
         cursor: [PhysicalPosition::new(0.0, 0.0); KINDS.len()],
         always_on_top: false,
@@ -139,6 +152,7 @@ pub fn run<C: Controller>(
     };
     app.open[Kind::Equalizer as usize] = app.layout.equalizer_open;
     app.open[Kind::Playlist as usize] = app.layout.playlist_open;
+    app.open[Kind::Lyrics as usize] = app.layout.lyrics_open;
     // Shown once the controller has something to browse (see `resumed`).
     app.open[Kind::Browser as usize] = false;
     app.browser_wanted = app.layout.browser_open;
@@ -154,29 +168,32 @@ enum Kind {
     Preferences = 3,
     Prompt = 4,
     Browser = 5,
+    Lyrics = 6,
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind::Main,
     Kind::Equalizer,
     Kind::Playlist,
     Kind::Preferences,
     Kind::Prompt,
     Kind::Browser,
+    Kind::Lyrics,
 ];
 
 impl Kind {
-    /// The classic windows and the browser dock and snap; dialogs float on their own.
+    /// The classic windows, the browser and the lyrics dock and snap; dialogs float on their
+    /// own.
     fn docks(self) -> bool {
         matches!(
             self,
-            Kind::Main | Kind::Equalizer | Kind::Playlist | Kind::Browser
+            Kind::Main | Kind::Equalizer | Kind::Playlist | Kind::Browser | Kind::Lyrics
         )
     }
 
     /// Windows the user resizes by dragging their corner.
     fn resizable(self) -> bool {
-        matches!(self, Kind::Playlist | Kind::Browser)
+        matches!(self, Kind::Playlist | Kind::Browser | Kind::Lyrics)
     }
 }
 
@@ -276,6 +293,7 @@ struct App<'a, C> {
     browser: BrowserWindow,
     /// The browser was open last time: show it once there is something to browse.
     browser_wanted: bool,
+    lyrics: LyricsWindow,
     hosts: [Option<Host>; KINDS.len()],
     /// Which windows are shown.
     open: [bool; KINDS.len()],
@@ -302,6 +320,7 @@ impl<C: Controller> App<'_, C> {
             Kind::Preferences => &self.prefs,
             Kind::Prompt => &self.prompt,
             Kind::Browser => &self.browser,
+            Kind::Lyrics => &self.lyrics,
         }
     }
 
@@ -313,6 +332,7 @@ impl<C: Controller> App<'_, C> {
             Kind::Preferences => &mut self.prefs,
             Kind::Prompt => &mut self.prompt,
             Kind::Browser => &mut self.browser,
+            Kind::Lyrics => &mut self.lyrics,
         }
     }
 
@@ -320,6 +340,7 @@ impl<C: Controller> App<'_, C> {
     fn full_size(&self, kind: Kind) -> (i32, i32) {
         match kind {
             Kind::Browser => (self.browser.width(), self.browser.height()),
+            Kind::Lyrics => (self.lyrics.width(), self.lyrics.height()),
             _ => (self.pl.width(), self.pl.height()),
         }
     }
@@ -330,6 +351,7 @@ impl<C: Controller> App<'_, C> {
         let before = self.full_size(kind);
         match kind {
             Kind::Browser => self.browser.resize_to(w, h),
+            Kind::Lyrics => self.lyrics.resize_to(w, h),
             _ => self.pl.resize_to(w, h),
         }
         self.full_size(kind) != before
@@ -466,6 +488,7 @@ impl<C: Controller> App<'_, C> {
             Kind::Equalizer => app.eq.shade = !app.eq.shade,
             Kind::Playlist => app.pl.shade = !app.pl.shade,
             Kind::Browser => app.browser.shade = !app.browser.shade,
+            Kind::Lyrics => app.lyrics.shade = !app.lyrics.shade,
             Kind::Preferences | Kind::Prompt => {}
         });
     }
@@ -603,6 +626,33 @@ impl<C: Controller> App<'_, C> {
                 open(Kind::Browser),
             ));
         }
+        items.push(MenuItem::checked(
+            "Lyrics",
+            Action::ToggleLyrics,
+            open(Kind::Lyrics),
+        ));
+        items
+    }
+
+    /// The lyrics window's right-click menu.
+    fn lyrics_menu(&self) -> Vec<MenuItem> {
+        let lyrics = &self.view.lyrics;
+        let mut items = Vec::new();
+        if lyrics.synced() {
+            items.extend([
+                MenuItem::new("Show lyrics earlier (-0.1 s)", Action::LyricsOffset(-100)),
+                MenuItem::new("Show lyrics later (+0.1 s)", Action::LyricsOffset(100)),
+            ]);
+            if lyrics.offset_ms != 0 {
+                items.push(MenuItem::new("Reset offset", Action::LyricsResetOffset));
+            }
+            items.push(MenuItem::Separator);
+        }
+        items.extend([
+            MenuItem::new("Search again", Action::LyricsSearchAgain),
+            MenuItem::Separator,
+            MenuItem::new("Close", Action::ToggleLyrics),
+        ]);
         items
     }
 
@@ -806,6 +856,7 @@ impl<C: Controller> App<'_, C> {
             MenuKind::Skins => self.skins_menu(),
             MenuKind::PlaylistItems => self.playlist_items_menu(),
             MenuKind::BrowserItems => self.browser_items_menu(),
+            MenuKind::Lyrics => self.lyrics_menu(),
             other => self.controller.menu(other),
         };
         if items.is_empty() {
@@ -927,6 +978,11 @@ impl<C: Controller> App<'_, C> {
                 if open {
                     self.controller.browser_shown();
                 }
+            }
+            Action::ToggleLyrics => {
+                let open = !self.open[Kind::Lyrics as usize];
+                self.set_open(Kind::Lyrics, open);
+                self.controller.lyrics_shown(open);
             }
             Action::DragWindow => self.start_drag(source, false),
             Action::ResizeWindow => self.start_drag(source, true),
@@ -1091,6 +1147,7 @@ impl<C: Controller> App<'_, C> {
                 ("g", false, true) => Action::ToggleEqualizer,
                 ("e", false, true) => Action::TogglePlaylist,
                 ("b", false, true) if self.can_browse() => Action::ToggleBrowser,
+                ("y", false, true) => Action::ToggleLyrics,
                 ("d", true, false) => Action::ToggleDoubleSize,
                 ("l", true, false) => Action::OpenUrlPrompt { play: true },
                 ("p", true, false) => Action::ShowPreferences,
@@ -1285,6 +1342,13 @@ impl<C: Controller> App<'_, C> {
                 (main_pos.x + main_w, main_pos.y),
                 "ampli browser",
             ),
+            // Right of the playlist, below the browser.
+            (
+                Kind::Lyrics,
+                self.layout.lyrics_position,
+                (main_pos.x + main_w, main_pos.y + main_h + eq_h),
+                "ampli lyrics",
+            ),
         ] {
             let (x, y) = saved.unwrap_or(default);
             let attributes = self
@@ -1306,7 +1370,9 @@ impl<C: Controller> App<'_, C> {
             position(Kind::Playlist),
             position(Kind::Browser),
         );
+        let lyrics = position(Kind::Lyrics);
         let layout = &mut *self.layout;
+        layout.lyrics_position = lyrics.or(layout.lyrics_position);
         layout.main_position = main.or(layout.main_position);
         layout.equalizer_position = eq.or(layout.equalizer_position);
         layout.playlist_position = pl.or(layout.playlist_position);
@@ -1321,6 +1387,9 @@ impl<C: Controller> App<'_, C> {
         layout.double_size = self.main.double_size;
         layout.playlist_size = (self.pl.width_steps, self.pl.height_steps);
         layout.browser_size = (self.browser.width_steps, self.browser.height_steps);
+        layout.lyrics_open = self.open[Kind::Lyrics as usize];
+        layout.lyrics_shade = self.lyrics.shade;
+        layout.lyrics_size = (self.lyrics.width_steps, self.lyrics.height_steps);
     }
 }
 
@@ -1336,6 +1405,9 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
             self.controller.notify(format!("cannot create window: {e}"));
             event_loop.exit();
             return;
+        }
+        if self.open[Kind::Lyrics as usize] {
+            self.controller.lyrics_shown(true);
         }
         self.view = self.controller.view();
         if self.browser_wanted && self.can_browse() {
@@ -1363,6 +1435,10 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
         match event {
             WindowEvent::CloseRequested => match kind {
                 Kind::Main => event_loop.exit(),
+                Kind::Lyrics => {
+                    self.set_open(kind, false);
+                    self.controller.lyrics_shown(false);
+                }
                 other => self.set_open(other, false),
             },
             WindowEvent::RedrawRequested => self.redraw(kind),

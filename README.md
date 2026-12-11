@@ -20,6 +20,9 @@ A music player written in Rust that loads classic `.wsz` skins.
 - **Station browser** (Alt+B): search the open [Radio Browser](https://www.radio-browser.info)
   directory by name or genre, or browse top lists, genres, countries and languages; keep
   favorites. Preferences has an "Online services" switch that turns all lookups off.
+- **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
+  [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
+  there, and nudge the timing with -/+ if it runs early or late.
 - Spectrum analyzer and oscilloscope, crossfade, ReplayGain, EQ presets (imports classic
   `.eqf` files), and system media keys.
 - A line-based terminal mode: `ampli --cli music/`.
@@ -52,7 +55,7 @@ ampli --help
 | Z X C V B | previous, play, pause, stop, next |
 | ← → / ↑ ↓ | seek / volume |
 | S, R | shuffle, repeat |
-| Alt+G, Alt+E, Alt+B | equalizer, playlist, browser |
+| Alt+G, Alt+E, Alt+B, Alt+Y | equalizer, playlist, browser, lyrics |
 | Ctrl+D, Ctrl+W | double size, windowshade |
 | Ctrl+L, Ctrl+P | open an internet stream, preferences |
 
@@ -60,8 +63,9 @@ Right-click any window for the rest.
 
 ### Settings
 
-Settings, the playlist, imported EQ presets, favorite stations, the `skins` folder and a
-`cache` folder (answers from online services, cleared after 30 days) live in:
+Settings, the playlist, imported EQ presets, favorite stations, lyrics offsets, the `skins` folder,
+a `cache` folder (answers from online services, cleared after 30 days) and a `lyrics` folder
+(lyrics found online) live in:
 
 - Windows: `%APPDATA%\ampli`
 - macOS: `~/Library/Application Support/ampli`
