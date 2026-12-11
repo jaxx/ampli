@@ -296,13 +296,20 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - Also: the `User-Agent` now carries the homepage ("ampli/0.1.0 (https://github.com/jaxx/ampli)"), as LRCLIB asks
 
 #### 7.3 Podcasts
-- [ ] Subscribe by feed URL; OPML import/export
+- [x] Subscribe by feed URL: paste it into the Podcasts tab's search field, then "Subscribe" in the podcast's menu.
+      Subscriptions are kept as OPML (`podcasts.opml` in the config folder)
+- [ ] OPML import/export from the menu
 - [ ] Optional search through the Podcast Index API (free, needs a project API key; feature hidden without one)
-- [ ] RSS/Atom parsing (`feed-rs`): episodes with title, date, duration, description; refresh feeds on start and
-      on demand
+- [x] RSS/Atom parsing (`feed-rs`): episodes with title, date and duration (iTunes "MM:SS" durations read by
+      ampli, as feed-rs takes only "H:MM:SS"; empty elements are dropped first, as feed-rs refuses some). Feeds
+      are fetched again after an hour when the tab opens, and on demand ("Check for new episodes")
+- [x] Episodes play from the web and seek like local files: a file whose server serves parts of it
+      (`Range`) is read through ranged requests on the stream's thread, at the address after redirects. The
+      podcast's cover and website go to the Discord status
+- [ ] Description of an episode (shown where?)
 - [ ] Remember the position in each episode and resume there; mark played/unplayed; "new episodes" view
 - [ ] Optional download for offline listening, with a per-feed "keep the last N" rule
-- [ ] Episodes play through the normal player; crossfade is skipped for podcast episodes
+- [x] Episodes play through the normal player; crossfade is skipped for them (as for all web audio)
 
 #### 7.4 Internet Archive
 - [ ] Search audio items through the Archive's advanced-search API; collections as starting points (the Live Music

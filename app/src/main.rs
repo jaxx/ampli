@@ -12,6 +12,7 @@ mod discord;
 mod gui;
 mod lyrics;
 mod media;
+mod podcasts;
 mod radio;
 mod session;
 mod settings;

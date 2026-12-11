@@ -20,6 +20,8 @@ A music player written in Rust that loads classic `.wsz` skins.
 - **Station browser** (Alt+B): search the open [Radio Browser](https://www.radio-browser.info)
   directory by name or genre, or browse top lists, genres, countries and languages; keep
   favorites. Preferences has an "Online services" switch that turns all lookups off.
+- **Podcasts** (Podcasts tab of the browser): paste a podcast's feed address, subscribe from its
+  right-click menu, and play episodes straight from the web, with seeking.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
   [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
   there (on the radio: click the line you hear to sync it), and nudge the timing with -/+.
@@ -65,9 +67,9 @@ Right-click any window for the rest.
 
 ### Settings
 
-Settings, the playlist, imported EQ presets, favorite stations, lyrics offsets, the `skins` folder,
-a `cache` folder (answers from online services, cleared after 30 days) and a `lyrics` folder
-(lyrics found online) live in:
+Settings, the playlist, imported EQ presets, favorite stations, podcast subscriptions
+(`podcasts.opml`), lyrics offsets, the `skins` folder, a `cache` folder (answers from online
+services, cleared after 30 days) and a `lyrics` folder (lyrics found online) live in:
 
 - Windows: `%APPDATA%\ampli`
 - macOS: `~/Library/Application Support/ampli`

@@ -21,6 +21,7 @@ use crate::browser::{Browser, Outcome, Source};
 use crate::discord::{Activity, DiscordStatus};
 use crate::lyrics::LyricsFinder;
 use crate::media::{MediaCommand, MediaKeys, MediaState};
+use crate::podcasts::Podcasts;
 use crate::radio::RadioBrowser;
 use crate::session::{Notice, Reorder, Session};
 
@@ -68,7 +69,11 @@ fn online_client(config_dir: Option<&Path>) -> ampli_net::Client {
 /// The browser's tabs.
 fn online_sources(config_dir: Option<&Path>) -> Vec<Arc<dyn Source>> {
     let favorites = config_dir.map(|d| d.join("radio-favorites.m3u8"));
-    vec![Arc::new(RadioBrowser::new(favorites))]
+    let podcasts = config_dir.map(|d| d.join("podcasts.opml"));
+    vec![
+        Arc::new(RadioBrowser::new(favorites)),
+        Arc::new(Podcasts::new(podcasts)),
+    ]
 }
 
 const PLAYLIST_EXTENSIONS: [&str; 3] = ["m3u", "m3u8", "pls"];
