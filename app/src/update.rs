@@ -507,8 +507,8 @@ impl Updates {
 
     fn ask(&self, release: Release) {
         let mut notes = release.notes.trim().to_owned();
-        if notes.chars().count() > 600 {
-            notes = notes.chars().take(600).collect::<String>() + "...";
+        if notes.chars().count() > 2000 {
+            notes = notes.chars().take(2000).collect::<String>() + "...";
         }
         let question = if release.can_install() {
             "Install it now? ampli closes, updates and starts again.\n\n\

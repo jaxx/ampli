@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds the installers and attaches them to a draft GitHub
+# Pushing a tag like v0.2.0 builds the installers and attaches them to a draft GitHub
 # release, to review and publish by hand. Running the workflow by hand (Actions tab) only
 # builds them, as downloadable artifacts of the run.
 on:
@@ -140,17 +140,30 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # The notes are the version's section of CHANGELOG.md (ampli's update dialog shows them),
+      # with GitHub's generated list of changes after it.
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l dist
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$0 == "## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md \
+            | sed -e '/./,$!d' > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::warning::CHANGELOG.md has no section for $version"
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "ampli ${GITHUB_REF_NAME#v}"
+            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --notes-file notes.md \
+            --title "ampli $version"
 
       # latest.json tells ampli about this release once it is published: GitHub's
       # releases/latest/download/latest.json always names the newest published release.
@@ -159,7 +172,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-          notes=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body -q .body)
+          # The CHANGELOG section, as plain text for the dialog.
+          notes=$(sed -e ':a' -e 'N' -e '$!ba' -e 's/\n  / /g' -e 's/\*\*//g' -e 's/`//g' notes.md)
           entry() { # platform, file pattern, format
             file=$(ls dist/$2 2>/dev/null | head -1)
             [ -n "$file" ] || return 0
