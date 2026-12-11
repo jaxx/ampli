@@ -364,6 +364,19 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [ ] The visualizer and lyrics are delayed by the measured device latency so they stay in sync with what is heard
 - [ ] Fall back to local output when the device disconnects
 - [ ] Open question: AirPlay (no maintained open Rust implementation yet)
+- Findings (2026-12-11, with a Telia TV box, Android TV with Chromecast built in, "Chromecast/1.6.18"):
+  - The device answers SSDP and mDNS, but Windows on a *Public* network drops discovery answers; asking the
+    devices Windows already knows (its neighbor table) on port 8008/8009 still finds them. Discovery should
+    do both, and say so when nothing is found
+  - `rust_cast` 0.21 works, but turns on rustls' defaults and so pulls in aws-lc-rs (CMake/NASM), which
+    ampli avoids. ampli speaks the Cast protocol itself instead, as it does Discord's: TLS to port 8009 (the
+    device's certificate is self-signed), length-prefixed protobuf `CastMessage` envelopes (a few fields,
+    encoded by hand) carrying JSON; connect, heartbeat, launch the Default Media Receiver (`CC1AD845`),
+    LOAD, PLAY/PAUSE/STOP, SET_VOLUME (stream volume, never the TV's)
+  - An Archive MP3 by address: the receiver launches in 2 to 3.5 s and loads 2 s later
+  - A WAV stream served from this computer (`streamType` LIVE, endless sizes in the header) plays: the device
+    asks for it about 1 s after LOAD, buffers about 5 s, then plays. That 5 to 6 s is the delay the
+    visualizer and lyrics need. The first time, Windows asks whether ampli may accept connections
 
 #### 7.7 Auto-sync lyrics (proposed 2026-12-11, starts with a test)
 A local speech model listens to the singing and lines the lyrics up with it. No model of ampli's own: a pretrained
