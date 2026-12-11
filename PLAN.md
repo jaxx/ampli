@@ -462,6 +462,14 @@ preview") checks an address for a newer version, verifies the download's signatu
   - Tested so far (2026-12-12): the check, the dialog and "Later" remembered, with a local manifest
     (`AMPLI_UPDATE_MANIFEST`); download and verification (and refusing a changed file) by a test with a
     throwaway key; the workflow's manifest script on sample files
+  - Windows, end to end (2026-12-12): test installers 0.1.0 and 0.1.1 built with cargo-packager 0.11.8 and a
+    throwaway key; the installed 0.1.0 found 0.1.1 on a local server, downloaded and verified it, closed, and
+    the installer put 0.1.1 in place and started it again, all within 2 s of "Yes". The first try failed
+    with "The request is not supported" (os error 50): after `console::detach` ampli's standard handles
+    point to a console that is gone, and child processes can't inherit them. Programs ampli starts now
+    get null stdio (also "Open page", which had the same problem in installed builds)
+  - The NSIS installer closes *every* running `ampli.exe` in passive mode, not only the one updating
+  - Still to test: Linux (AppImage) and macOS
 - Risks: the updater is in preview and may change; an installer that needs admin rights asks for them;
   antivirus tools may flag an app that downloads and runs an installer, so the download must stay on GitHub's
   addresses and be signed. A lost private key means no more automatic updates for existing installs, so it

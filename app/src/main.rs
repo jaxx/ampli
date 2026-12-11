@@ -45,10 +45,20 @@ pub fn open_externally(target: impl AsRef<std::ffi::OsStr>) -> std::io::Result<(
     } else {
         "xdg-open"
     };
-    std::process::Command::new(opener)
-        .arg(target.as_ref())
+    detached(std::process::Command::new(opener).arg(target.as_ref()))
         .spawn()
         .map(drop)
+}
+
+/// A program started on its own, with nothing for its standard input and output. Needed on
+/// Windows: after [`console::detach`] ampli's own handles point to a console that is gone, and
+/// passing them on fails ("The request is not supported", os error 50).
+pub fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
 
 fn usage() -> String {

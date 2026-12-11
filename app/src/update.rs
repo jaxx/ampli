@@ -210,7 +210,7 @@ impl Ready {
                 command.arg(format!("\"{}\"", self.file.display()));
                 command.args(["-ArgumentList", "/P, /R"]);
                 hide_window(&mut command);
-                command
+                crate::detached(&mut command)
                     .spawn()
                     .map_err(|e| failed("cannot start the installer", e))?;
             }
@@ -225,9 +225,7 @@ impl Ready {
             }
             Installed::App(bundle) => {
                 replace_bundle(&self.file, bundle)?;
-                std::process::Command::new("open")
-                    .arg("-n")
-                    .arg(bundle)
+                crate::detached(std::process::Command::new("open").arg("-n").arg(bundle))
                     .spawn()
                     .map_err(|e| failed("cannot start ampli again", e))?;
             }
@@ -260,7 +258,7 @@ fn set_executable(_path: &Path) -> std::io::Result<()> {
 }
 
 fn restart(exe: &Path) -> Result<(), String> {
-    std::process::Command::new(exe)
+    crate::detached(&mut std::process::Command::new(exe))
         .spawn()
         .map(drop)
         .map_err(|e| format!("cannot start ampli again: {e}"))
