@@ -12,6 +12,7 @@ pub mod main_window;
 mod menu;
 pub mod playlist_window;
 mod render;
+mod system_pointer;
 mod view;
 mod window;
 

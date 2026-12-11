@@ -30,6 +30,28 @@ fn better(current: Option<i32>, candidate: i32, limit: i32) -> Option<i32> {
     }
 }
 
+/// Whether enough of a window's top strip (where it is grabbed to move it) is on one of
+/// `screens` to grab it: at least 40 by 10 pixels, or the whole window if it is smaller.
+pub fn reachable(r: Rect, screens: &[Rect]) -> bool {
+    let (need_w, need_h) = (r.w.min(40), r.h.min(10));
+    screens.iter().any(|s| {
+        let w = right(r).min(right(*s)) - r.x.max(s.x);
+        let h = (r.y + need_h).min(bottom(*s)) - r.y.max(s.y);
+        w >= need_w && h >= need_h
+    })
+}
+
+/// Where a window that was saved off every screen (a screen since unplugged, or a position
+/// that went wrong) should start instead: near the top left of the first screen. `None` when
+/// it can stay.
+pub fn back_on_screen(r: Rect, screens: &[Rect]) -> Option<(i32, i32)> {
+    if screens.is_empty() || reachable(r, screens) {
+        return None;
+    }
+    let s = screens[0];
+    Some((s.x + 100.min(s.w / 8), s.y + 100.min(s.h / 8)))
+}
+
 /// How far to move a group of windows (`moving`, at their proposed positions) so that an
 /// edge lines up with a nearby edge of another window (`others`) or of the screen.
 pub fn snap(moving: &[Rect], others: &[Rect], screen: Option<Rect>, distance: i32) -> (i32, i32) {
@@ -98,6 +120,36 @@ pub fn docked_group(rects: &[Rect], root: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_off_every_screen_come_back() {
+        let screens = [Rect::new(0, 0, 1920, 1080), Rect::new(1920, 0, 1280, 1024)];
+        let at = |x, y| Rect::new(x, y, 275, 116);
+        assert!(reachable(at(100, 100), &screens));
+        assert!(reachable(at(2000, 900), &screens), "on the second screen");
+        assert!(reachable(at(-200, 0), &screens), "partly off the left edge");
+        assert!(
+            !reachable(at(-260, 0), &screens),
+            "only 15 pixels left on screen"
+        );
+        assert!(
+            !reachable(at(100, 1075), &screens),
+            "title strip below the screen"
+        );
+        assert!(
+            !reachable(at(100, -50), &screens),
+            "title strip above the screen"
+        );
+        assert_eq!(back_on_screen(at(100, 100), &screens), None);
+        // What a broken drag saved, and what a minimized window reports on Windows.
+        assert_eq!(back_on_screen(at(6603, 6603), &screens), Some((100, 100)));
+        assert_eq!(
+            back_on_screen(at(-32000, -32000), &screens),
+            Some((100, 100))
+        );
+        // No screens known: leave it.
+        assert_eq!(back_on_screen(at(6603, 6603), &[]), None);
+    }
 
     #[test]
     fn snaps_below_and_aligns_left_edges() {

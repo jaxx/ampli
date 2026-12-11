@@ -16,13 +16,13 @@ use winit::window::{Icon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::browser_window::BrowserWindow;
 use crate::dialog::{PrefsWindow, PromptWindow};
-use crate::dock;
 use crate::eq_window::EqWindow;
 use crate::lyrics_window::LyricsWindow;
 use crate::main_window::MainWindow;
 use crate::menu::{Menu, MenuItem};
 use crate::playlist_window::PlaylistWindow;
 use crate::view::{Action, Key, MenuKind, Pane, Pointer, Preferences, View};
+use crate::{dock, system_pointer};
 use ampli_vis::{Falloff, VisMode};
 
 /// Time between frames when nothing else happens.
@@ -528,7 +528,7 @@ impl<C: Controller> App<'_, C> {
             return;
         }
         let (Some(grab), Some(pos)) = (
-            self.screen_cursor(kind),
+            system_pointer::position().or_else(|| self.screen_cursor(kind)),
             self.host(kind).and_then(Host::position),
         ) else {
             // No window positions on this platform (e.g. Wayland): let the system move it.
@@ -561,7 +561,12 @@ impl<C: Controller> App<'_, C> {
         if drag.kind != kind {
             return;
         }
-        let Some(now) = self.screen_cursor(kind) else {
+        // The button was let go where this window didn't see it (e.g. over a dialog).
+        if system_pointer::left_button_down() == Some(false) {
+            self.drag = None;
+            return;
+        }
+        let Some(now) = system_pointer::position().or_else(|| self.screen_cursor(kind)) else {
             return;
         };
         let (dx, dy) = ((now.x - drag.grab.x) as i32, (now.y - drag.grab.y) as i32);
@@ -1306,6 +1311,34 @@ impl<C: Controller> App<'_, C> {
     }
 
     fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        // Windows saved off every screen (a screen since unplugged, or a position that went
+        // wrong) come back: the main window to the primary screen, the others with it.
+        let screens: Vec<Rect> = event_loop
+            .primary_monitor()
+            .into_iter()
+            .chain(event_loop.available_monitors())
+            .map(|m| {
+                let (p, s) = (m.position(), m.size());
+                Rect::new(p.x, p.y, s.width as i32, s.height as i32)
+            })
+            .collect();
+        if let Some((x, y)) = self.layout.main_position {
+            let size = self.physical_size(Kind::Main);
+            let rect = Rect::new(x, y, size.width as i32, size.height as i32);
+            if let Some((nx, ny)) = dock::back_on_screen(rect, &screens) {
+                let (dx, dy) = (nx - x, ny - y);
+                let layout = &mut *self.layout;
+                layout.main_position = Some((nx, ny));
+                for p in [
+                    &mut layout.equalizer_position,
+                    &mut layout.playlist_position,
+                    &mut layout.browser_position,
+                    &mut layout.lyrics_position,
+                ] {
+                    *p = p.map(|(x, y)| (x + dx, y + dy));
+                }
+            }
+        }
         let main_attributes = Window::default_attributes()
             .with_title("ampli")
             .with_window_icon(window_icon())
@@ -1358,7 +1391,13 @@ impl<C: Controller> App<'_, C> {
                 "ampli lyrics",
             ),
         ] {
-            let (x, y) = saved.unwrap_or(default);
+            let size = self.physical_size(kind);
+            let (x, y) = saved
+                .filter(|&(x, y)| {
+                    let rect = Rect::new(x, y, size.width as i32, size.height as i32);
+                    screens.is_empty() || dock::reachable(rect, &screens)
+                })
+                .unwrap_or(default);
             let attributes = self
                 .child_attributes(Kind::Main)
                 .with_title(title)
@@ -1371,7 +1410,18 @@ impl<C: Controller> App<'_, C> {
     }
 
     fn save_layout(&mut self) {
-        let position = |k: Kind| self.host(k).and_then(Host::position).map(|p| (p.x, p.y));
+        // A minimized window reports a position far off screen (-32000 on Windows): keep the
+        // positions from before.
+        let minimized = self
+            .host(Kind::Main)
+            .and_then(|h| h.window.is_minimized())
+            .unwrap_or(false);
+        let position = |k: Kind| {
+            self.host(k)
+                .filter(|_| !minimized)
+                .and_then(Host::position)
+                .map(|p| (p.x, p.y))
+        };
         let (main, eq, pl, browser) = (
             position(Kind::Main),
             position(Kind::Equalizer),

@@ -220,11 +220,7 @@ impl Gui {
              Not affiliated with Winamp or Llama Group.",
             ampli_core::VERSION
         );
-        rfd::MessageDialog::new()
-            .set_title("About ampli")
-            .set_description(text)
-            .set_level(rfd::MessageLevel::Info)
-            .show();
+        show_info("About ampli", text);
     }
 
     fn open_skins_folder(&mut self) {
@@ -314,11 +310,7 @@ impl Gui {
                 meta.len() as f64 / 1_048_576.0
             ));
         }
-        rfd::MessageDialog::new()
-            .set_title("File info")
-            .set_description(text)
-            .set_level(rfd::MessageLevel::Info)
-            .show();
+        show_info("File info", text);
     }
 
     /// Adds the subscriptions of another podcast app's OPML file.
@@ -850,6 +842,27 @@ impl Controller for Gui {
             .set_title("Load skin")
             .add_filter("Skins", &["wsz", "zip"])
             .pick_file()
+    }
+}
+
+/// Shows a message box. On Windows and Linux it gets a thread of its own: open on the windows'
+/// thread, it would stop them (they freeze, and the mouse events of that time arrive all at
+/// once when it closes) and could hide behind them. macOS wants dialogs on the main thread.
+fn show_info(title: &'static str, text: String) {
+    let show = move || {
+        rfd::MessageDialog::new()
+            .set_title(title)
+            .set_description(text)
+            .set_level(rfd::MessageLevel::Info)
+            .show();
+    };
+    if cfg!(target_os = "macos") {
+        show();
+    } else if let Err(e) = std::thread::Builder::new()
+        .name("dialog".into())
+        .spawn(show)
+    {
+        eprintln!("cannot show {title}: {e}");
     }
 }
 

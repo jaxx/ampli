@@ -15,6 +15,13 @@ softbuffer = "0.4.8"
 thiserror = "2.0.21"
 winit = "0.30.13"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [lints]
 workspace = true
 
