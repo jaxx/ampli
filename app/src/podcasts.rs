@@ -10,8 +10,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use ampli_core::{Location, Origin, Track};
-use ampli_net::{Client, NetError};
+use ampli_net::{Client, NetError, url_with_query};
 use quick_xml::events::Event;
+use serde::Deserialize;
 
 use crate::browser::{About, Command, Content, Done, Item, Listing, Source};
 use crate::progress::{Progress, episode_of};
@@ -23,6 +24,26 @@ const FEED_AGE: Duration = Duration::from_secs(3600);
 const NEW_EPISODES: &str = "ampli:new-episodes";
 /// How far back "new" reaches.
 const NEW_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Apple's podcast directory (the iTunes Search API): free, no key, and it gives each
+/// podcast's public feed.
+const DIRECTORY: &str = "https://itunes.apple.com";
+const SEARCH_AGE: Duration = Duration::from_secs(10 * 60);
+const DAY: Duration = Duration::from_secs(24 * 3600);
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct DirectoryAnswer {
+    results: Vec<DirectoryEntry>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DirectoryEntry {
+    collection_name: String,
+    artist_name: String,
+    feed_url: Option<String>,
+    track_count: u64,
+}
 
 /// A subscribed podcast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +80,8 @@ pub struct Podcasts {
     /// Where subscriptions are kept, if there is a config folder.
     path: Option<PathBuf>,
     progress: Progress,
+    /// Apple's directory, or a test server.
+    directory: String,
 }
 
 impl Podcasts {
@@ -72,7 +95,52 @@ impl Podcasts {
             subscriptions: Mutex::new(subscriptions),
             path,
             progress,
+            directory: DIRECTORY.into(),
         }
+    }
+
+    /// Podcasts whose name or makers match `query`, as lines that open them.
+    fn search_directory(&self, client: &Client, query: &str) -> Result<Listing, NetError> {
+        let url = url_with_query(
+            &format!("{}/search", self.directory),
+            &[
+                ("media", "podcast"),
+                ("entity", "podcast"),
+                ("term", query),
+                ("limit", "50"),
+            ],
+        );
+        let answer: DirectoryAnswer = client.get_json(&url, Some(SEARCH_AGE))?;
+        let mut items: Vec<Item> = Vec::new();
+        for entry in answer.results {
+            let Some(feed) = entry
+                .feed_url
+                .map(|f| f.trim().to_owned())
+                .filter(|f| is_address(f))
+            else {
+                continue;
+            };
+            let folder = Content::Folder(feed);
+            if items.iter().any(|i| i.content == folder) {
+                continue;
+            }
+            let episodes = match entry.track_count {
+                0 => String::new(),
+                1 => ", 1 episode".into(),
+                n => format!(", {n} episodes"),
+            };
+            items.push(Item {
+                title: entry.collection_name.trim().to_owned(),
+                detail: format!("{}{episodes}", entry.artist_name.trim()),
+                content: folder,
+            });
+        }
+        let heading = if items.is_empty() {
+            format!("Nothing found for \"{query}\"")
+        } else {
+            format!("Search: {query}")
+        };
+        Ok(Listing { heading, items })
     }
 
     fn subscribed(&self, feed: &str) -> bool {
@@ -219,6 +287,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The podcast id in an Apple Podcasts link ("https://podcasts.apple.com/ee/podcast/x/id123").
+fn apple_podcast_id(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let (host, path) = rest.split_once('/')?;
+    if host != "podcasts.apple.com" && host != "itunes.apple.com" {
+        return None;
+    }
+    let path = path.split(['?', '#']).next()?;
+    path.split('/')
+        .filter_map(|part| part.strip_prefix("id"))
+        .find(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_address(s: &str) -> bool {
     s.starts_with("https://") || s.starts_with("http://")
 }
@@ -229,7 +310,7 @@ impl Source for Podcasts {
     }
 
     fn hint(&self) -> &str {
-        "Paste a podcast's feed address"
+        "Podcast name or feed address"
     }
 
     /// The subscriptions, each feed fetched again if it is older than an hour.
@@ -263,14 +344,29 @@ impl Source for Podcasts {
         })
     }
 
-    /// A feed address shows that podcast, ready to open or subscribe to.
+    /// A name searches Apple's podcast directory; a feed address (or an Apple Podcasts link)
+    /// shows that podcast, ready to open or subscribe to.
     fn search(&self, client: &Client, query: &str) -> Result<Listing, NetError> {
-        let feed = query.trim();
-        if !is_address(feed) {
-            return Err(NetError::Parse(
-                "paste a podcast's feed address (https://...)".into(),
-            ));
+        let query = query.trim();
+        if !is_address(query) {
+            return self.search_directory(client, query);
         }
+        let feed = match apple_podcast_id(query) {
+            Some(id) => {
+                let url = url_with_query(
+                    &format!("{}/lookup", self.directory),
+                    &[("id", id), ("entity", "podcast")],
+                );
+                let answer: DirectoryAnswer = client.get_json(&url, Some(DAY))?;
+                answer
+                    .results
+                    .into_iter()
+                    .find_map(|r| r.feed_url)
+                    .ok_or_else(|| NetError::Parse("this podcast has no public feed".into()))?
+            }
+            None => query.to_owned(),
+        };
+        let feed = feed.as_str();
         let show = self.show(client, feed, FEED_AGE)?;
         Ok(Listing {
             heading: format!("Feed: {}", show.title),
@@ -728,10 +824,6 @@ mod tests {
         let client = Client::new(None);
         let podcasts = Podcasts::new(Some(path.clone()), Progress::load(None));
         assert!(podcasts.start(&client).unwrap().items.is_empty());
-        assert!(
-            podcasts.search(&client, "tea").is_err(),
-            "no search without an address"
-        );
 
         // A pasted address shows the podcast; subscribe to it from its menu.
         let found = podcasts.search(&client, &format!(" {feed} ")).unwrap();
@@ -866,6 +958,72 @@ mod tests {
         assert_eq!(ids(two + 3600), ["ep-2", "ep-1"]);
         // A month after episode one, only two is still new.
         assert_eq!(ids(two + 25 * 24 * 3600), ["ep-2"]);
+    }
+
+    #[test]
+    fn names_search_the_directory_and_apple_links_find_the_feed() {
+        let feed = serve(FEED);
+        // Apple's answer: one podcast twice, and one without a public feed.
+        let answer = format!(
+            r#"{{"resultCount":3,"results":[
+                {{"collectionName":" Tea & Tapes ","artistName":"Tea Makers","feedUrl":"{feed}","trackCount":2}},
+                {{"collectionName":"Tea & Tapes","artistName":"Tea Makers","feedUrl":"{feed}","trackCount":2}},
+                {{"collectionName":"Spotify only","artistName":"Someone","trackCount":40}}
+            ]}}"#
+        );
+        let directory = serve(Box::leak(answer.into_boxed_str()));
+        let mut podcasts = Podcasts::new(None, Progress::load(None));
+        podcasts.directory = directory.trim_end_matches("/feed.xml").to_owned();
+        let client = Client::new(None);
+
+        let found = podcasts.search(&client, "tea").unwrap();
+        assert_eq!(found.heading, "Search: tea");
+        assert_eq!(
+            found.items,
+            [Item {
+                title: "Tea & Tapes".into(),
+                detail: "Tea Makers, 2 episodes".into(),
+                content: Content::Folder(feed.clone()),
+            }]
+        );
+        // Subscribe straight from the results.
+        assert_eq!(podcasts.commands(&found.items[0])[0].id, "subscribe");
+
+        // An Apple Podcasts link is looked up, then shows the podcast like its feed would.
+        let link = "https://podcasts.apple.com/ee/podcast/tea-tapes/id290783428?i=1000";
+        let shown = podcasts.search(&client, link).unwrap();
+        assert_eq!(shown.heading, "Feed: Tea & Tapes");
+        assert_eq!(shown.items[0].content, Content::Folder(feed));
+
+        assert_eq!(apple_podcast_id(link), Some("290783428"));
+        assert_eq!(
+            apple_podcast_id("https://itunes.apple.com/us/podcast/id12"),
+            Some("12")
+        );
+        assert_eq!(apple_podcast_id("https://example.com/id12"), None);
+        assert_eq!(
+            apple_podcast_id("https://podcasts.apple.com/ee/podcast/no-id"),
+            None
+        );
+    }
+
+    /// Apple's real directory: searching by name finds podcasts with feeds.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_directory() {
+        let client = Client::new(None);
+        let podcasts = Podcasts::new(None, Progress::load(None));
+        for query in [
+            "planet money",
+            "vikerraadio",
+            "https://podcasts.apple.com/us/podcast/planet-money/id290783428",
+        ] {
+            let found = podcasts.search(&client, query).unwrap();
+            eprintln!("{query}: {} ({} results)", found.heading, found.items.len());
+            for item in found.items.iter().take(3) {
+                eprintln!("  {} | {}", item.title, item.detail);
+            }
+        }
     }
 
     #[test]

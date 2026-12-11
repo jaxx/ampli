@@ -299,7 +299,10 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [x] Subscribe by feed URL: paste it into the Podcasts tab's search field, then "Subscribe" in the podcast's menu.
       Subscriptions are kept as OPML (`podcasts.opml` in the config folder)
 - [ ] OPML import/export from the menu
-- [ ] Optional search through the Podcast Index API (free, needs a project API key; feature hidden without one)
+- [x] Search by name through Apple's podcast directory (the iTunes Search API: free, no key; it lists each
+      podcast's public RSS feed, which ampli then reads itself). A pasted Apple Podcasts link is looked up the
+      same way. Podcasts published only on Spotify have no public feed and can't be found or played
+      (Podcast Index was the first plan; it needs a registered API key)
 - [x] RSS/Atom parsing (`feed-rs`): episodes with title, date and duration (iTunes "MM:SS" durations read by
       ampli, as feed-rs takes only "H:MM:SS"; empty elements are dropped first, as feed-rs refuses some). Feeds
       are fetched again after an hour when the tab opens, and on demand ("Check for new episodes")
