@@ -29,6 +29,7 @@ use crate::podcasts::Podcasts;
 use crate::progress::Progress;
 use crate::radio::RadioBrowser;
 use crate::session::{Notice, Reorder, Session};
+use crate::update::{self, Updates};
 
 /// How long a message replaces the title in the main window.
 const MESSAGE_TIME: Duration = Duration::from_secs(5);
@@ -63,6 +64,10 @@ pub struct Gui {
     podcasts: Arc<Podcasts>,
     browser: Browser,
     lyrics: LyricsFinder,
+    /// Looking for, downloading and holding a new version.
+    updates: Updates,
+    /// Close ampli (to install an update).
+    quit: bool,
     /// "Cast to": devices and the cast session.
     caster: Caster,
     /// What is shown while casting, held back to when it is heard.
@@ -133,6 +138,8 @@ impl Gui {
             window: None,
             media: None,
             discord: None,
+            updates: Updates::new(client.clone(), config_dir),
+            quit: false,
             browser: Browser::new(client.clone(), online_sources(config_dir, &podcasts)),
             podcasts,
             progress,
@@ -225,6 +232,11 @@ impl Gui {
                 }
             }
         }
+    }
+
+    /// The update to install once ampli has saved everything and closed.
+    pub fn take_update(&mut self) -> Option<update::Ready> {
+        self.updates.take_ready()
     }
 
     fn about(&self) {
@@ -469,6 +481,14 @@ impl Controller for Gui {
                     }
                 }
                 Notice::Stopped | Notice::StreamTitle(_) => {}
+            }
+        }
+        self.updates
+            .tick(self.prefs.check_updates && self.prefs.online_services);
+        for notice in self.updates.poll() {
+            match notice {
+                update::Notice::Message(message) => self.show_message(message),
+                update::Notice::Quit => self.quit = true,
             }
         }
         if let Some(message) = self.caster.tick(&self.session.player) {
@@ -736,6 +756,7 @@ impl Controller for Gui {
                 }
             }
             Action::FindCastDevices => self.caster.search(),
+            Action::CheckForUpdates => self.updates.check(true),
             Action::BrowserListCommand(command) => match command.as_str() {
                 "import-opml" => self.import_podcasts(),
                 "export-opml" => self.export_podcasts(),
@@ -843,6 +864,10 @@ impl Controller for Gui {
     fn main_window_created(&mut self, window: &dyn ampli_ui::raw_window_handle::HasWindowHandle) {
         self.window = crate::media::native_handle(window);
         self.apply_prefs();
+    }
+
+    fn wants_to_quit(&mut self) -> bool {
+        self.quit
     }
 
     fn notify(&mut self, message: String) {

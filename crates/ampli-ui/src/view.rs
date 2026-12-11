@@ -61,6 +61,9 @@ pub struct Preferences {
     /// Show what is playing as the Discord status. Off by default: it tells others what the
     /// user listens to. Needs online services on.
     pub discord_status: bool,
+    /// Look for a new ampli once a day (needs online services on). On by default: the check
+    /// sends nothing but the request itself.
+    pub check_updates: bool,
     pub vis: VisSettings,
 }
 
@@ -75,6 +78,7 @@ impl Default for Preferences {
             system_media_controls: true,
             online_services: true,
             discord_status: false,
+            check_updates: true,
             vis: VisSettings::default(),
         }
     }
@@ -261,6 +265,8 @@ pub enum Action {
         play: bool,
     },
     About,
+    /// "Check for updates...": look for a newer ampli now.
+    CheckForUpdates,
 
     // Browser (rows are indices into `BrowserView::rows`).
     /// Show another source's tab.

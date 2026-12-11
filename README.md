@@ -57,6 +57,11 @@ page. The builds are not code-signed yet, so the first launch needs one extra st
 | Linux (x86-64) | `ampli_<version>_amd64.deb` | `sudo apt install ./ampli_<version>_amd64.deb` |
 | | `ampli_<version>_x86_64.AppImage` | `chmod +x ampli_*.AppImage`, then run it. |
 
+Updates: ampli looks for a new version once a day (switch it off in Preferences, or use "Check for
+updates..." in the main menu). The Windows installer, the AppImage and the macOS app install an
+update themselves when you say yes, after checking that it is signed by ampli's release key; the
+portable zip and the `.deb` open the download page.
+
 ## Using it
 
 Drop audio files, folders, playlists or a `.wsz` skin on the window, or pass them on the
@@ -125,6 +130,23 @@ Generated files: the icons in `assets/icons/` come from
 2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
 3. The [Release workflow](.github/workflows/release.yml) builds the installers on Windows, Linux
    and macOS and attaches them to a **draft** release. Check it, then publish it on GitHub.
+   Publishing it is what offers it to ampli's updater: the workflow adds `latest.json`, and
+   `releases/latest/download/latest.json` always names the newest published release.
+
+**The release key** signs the files ampli updates itself from. Set it up once:
+
+1. `cargo install cargo-packager --locked`, then
+   `cargo packager signer generate --path ampli-release.key` and choose a password.
+2. Put the private key (the contents of `ampli-release.key`) and its password in the GitHub
+   secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`.
+3. Put the public key (`ampli-release.key.pub`) in [app/update-key.pub](app/update-key.pub) and
+   commit it: builds carry it and install only what it verifies.
+4. Keep the private key and password backed up somewhere safe, outside the repository. Without
+   them, installed copies can no longer update themselves.
+
+Builds without a public key, and releases without the secrets, still tell about new versions
+but only open the release page. To try an update by hand, set `AMPLI_UPDATE_MANIFEST` to the
+address of another `latest.json`.
 
 To try the packaging without releasing, run the workflow by hand from the Actions tab; the files
 appear as artifacts of the run. Locally: `cargo install cargo-packager --locked`, then

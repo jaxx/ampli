@@ -91,8 +91,10 @@ dependencies = [
  "ampli-ui",
  "ampli-vis",
  "anyhow",
+ "base64 0.22.1",
  "feed-rs",
  "if-addrs",
+ "minisign-verify",
  "quick-xml 0.42.0",
  "rfd",
  "rustls",
@@ -1668,6 +1670,12 @@ checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
 ]
+
+[[package]]
+name = "minisign-verify"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
 
 [[package]]
 name = "miniz_oxide"

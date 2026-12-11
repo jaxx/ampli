@@ -89,6 +89,8 @@ jobs:
           ln -s /Applications "$staging/Applications"
           hdiutil create -volname ampli -srcfolder "$staging" -ov -format UDZO \
             "ampli_${version}_$(uname -m | sed 's/^arm64$/aarch64/; s/^x86_64$/x64/').dmg"
+          # The signed app again, packed for updates (ampli replaces its bundle with it).
+          tar -czf "ampli_${version}_$(uname -m | sed 's/^arm64$/aarch64/').app.tar.gz" ampli.app
 
       - name: Add a portable zip (Windows)
         if: runner.os == 'Windows'
@@ -97,6 +99,26 @@ jobs:
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
             Where-Object name -eq 'ampli' | Select-Object -ExpandProperty version
           Compress-Archive target/release/ampli.exe "target/release/ampli_${version}_x64-portable.zip"
+
+      # Files ampli can update itself from get a signature from the release key (minisign; see
+      # app/src/update.rs, which carries the public key). Only here, not in the packaging step:
+      # with the key in its environment cargo-packager would sign every output itself, and the
+      # macOS app before it is signed above. Without the secret (forks) nothing is signed and
+      # ampli only points to the release page.
+      - name: Sign the update files
+        shell: bash
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            echo "::warning::no release key: the update files are not signed"
+            exit 0
+          fi
+          shopt -s nullglob
+          for file in target/release/*-setup.exe target/release/*.AppImage target/release/*.app.tar.gz; do
+            cargo packager signer sign "$file"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -108,6 +130,8 @@ jobs:
             target/release/*.deb
             target/release/*.AppImage
             target/release/*.dmg
+            target/release/*.app.tar.gz
+            target/release/*.sig
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
@@ -127,3 +151,27 @@ jobs:
           ls -l dist
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "ampli ${GITHUB_REF_NAME#v}"
+
+      # latest.json tells ampli about this release once it is published: GitHub's
+      # releases/latest/download/latest.json always names the newest published release.
+      - name: Add the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          notes=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body -q .body)
+          entry() { # platform, file pattern, format
+            file=$(ls dist/$2 2>/dev/null | head -1)
+            [ -n "$file" ] || return 0
+            signature=$(cat "$file.sig" 2>/dev/null || true)
+            jq -n --arg p "$1" --arg url "$base/$(basename "$file")" --arg sig "$signature" \
+              --arg format "$3" '{($p): {url: $url, signature: $sig, format: $format}}'
+          }
+          platforms=$( { entry windows-x86_64 '*-setup.exe' nsis
+                         entry linux-x86_64 '*.AppImage' appimage
+                         entry macos-aarch64 '*.app.tar.gz' app; } | jq -s 'add // {}')
+          jq -n --arg version "${GITHUB_REF_NAME#v}" --arg notes "$notes" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson platforms "$platforms" \
+            '{version: $version, notes: $notes, pub_date: $date, platforms: $platforms}' > latest.json
+          cat latest.json
+          gh release upload "$GITHUB_REF_NAME" latest.json --repo "$GITHUB_REPOSITORY"

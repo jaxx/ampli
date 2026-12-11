@@ -23,6 +23,7 @@ mod progress;
 mod radio;
 mod session;
 mod settings;
+mod update;
 
 use std::path::PathBuf;
 
@@ -197,6 +198,18 @@ fn run_gui(mut session: Session, skin_path: Option<PathBuf>, has_inputs: bool) -
             });
         if let Err(e) = saved {
             eprintln!("cannot save settings in {}: {e}", dir.display());
+        }
+    }
+    // An update the user said yes to: put in place now that everything is saved, with
+    // playback and casting stopped.
+    if let Some(update) = gui.take_update() {
+        drop(gui);
+        if let Err(e) = update.install() {
+            rfd::MessageDialog::new()
+                .set_title("ampli update")
+                .set_description(format!("The update could not be installed: {e}"))
+                .set_level(rfd::MessageLevel::Error)
+                .show();
         }
     }
     result?;

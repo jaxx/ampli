@@ -266,6 +266,11 @@ mod tests {
             "silence while nothing plays"
         );
         assert!(server.connected());
+        // Counted just after the write that the read above may already have seen.
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while server.sent() == Duration::ZERO && std::time::Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(server.sent() > Duration::ZERO, "counts what was sent");
 
         // While the device is paused, nothing is sent.

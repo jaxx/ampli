@@ -23,6 +23,8 @@ feed-rs = { version = "3.1.0", default-features = false }
 quick-xml = "0.42"
 if-addrs = "0.16.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+base64 = "0.22"
+minisign-verify = "0.2"
 
 [lints]
 workspace = true

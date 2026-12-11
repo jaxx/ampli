@@ -421,36 +421,47 @@ open one, run on the user's computer. Nothing is sent anywhere.
 ampli tells when a newer release is out and, where it was installed by a package it can replace, installs it.
 The release workflow already builds with cargo-packager, whose updater (`cargo-packager-updater` 0.2, "public
 preview") checks an address for a newer version, verifies the download's signature and runs the installer.
-- [ ] **Signing keys**: `cargo packager signer generate`; the private key and its password become the GitHub
+- [x] **Signing keys**: `cargo packager signer generate`; the private key and its password become the GitHub
       secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD` of the release
-      workflow; the public key is built into ampli. To verify first: which artifacts get `.sig` files, and
-      whether any packager setting is needed for them
-- [ ] **Update manifest**: the release job writes `latest.json` (version, notes, date, and per platform
+      workflow; the public key is built into ampli (`app/update-key.pub`, empty until the key exists: such
+      builds only point to the release page). Checked in cargo-packager 0.11.8: with the key in its
+      environment it signs every output and packs an `.app` as `.app.tar.gz` itself. The workflow instead
+      signs in a step of its own with `cargo packager signer sign`, after the macOS app is signed ad hoc
+      (the packager would pack it before). Steps in the README. Still to do by hand: generating the key
+      and setting the secrets
+- [x] **Update manifest**: the release job writes `latest.json` (version, notes, date, and per platform
       `windows-x86_64` / `linux-x86_64` / `macos-aarch64`, `macos-x86_64`: download address, signature,
       format) and attaches it to the release; ampli reads
       `https://github.com/jaxx/ampli/releases/latest/download/latest.json`, which always names the newest
-      *published* release (drafts stay invisible until released by hand). To verify: the updater accepts a
-      static file (the documented contract is "204 when there is nothing new, else JSON")
-- [ ] **What can update itself**, by the updater's formats (`nsis`, `wix`, `app`, `appimage`):
+      *published* release (drafts stay invisible until released by hand). ampli reads the file itself and
+      compares versions, so a static file is all it needs
+- [x] **What can update itself**, by the updater's formats (`nsis`, `wix`, `app`, `appimage`):
   - Windows installer (NSIS): yes, the installer runs (passive mode) and ampli starts again
   - Linux AppImage: yes, the file is replaced
   - macOS: the updater wants the `.app` as `.app.tar.gz`; the workflow builds a `.dmg` today, so it also
     has to attach the packed `.app`
   - `.deb` and the portable Windows `.zip`: no; ampli only says a new version is out, with a link to the
     release page
-- [ ] **In ampli**: "Check for updates..." in the main menu; an automatic check at most once a day, a short
+- [x] **In ampli**: "Check for updates..." in the main menu; an automatic check at most once a day, a short
       while after start (never at start, never during playback start-up), only with "Online services" on,
       and with its own "Check for updates" switch in Preferences (on by default, as the check sends nothing
       but the request itself). A found update shows a message with the version and its notes: "Update now"
-      or "Later" (skipping that version until the next one)
-- [ ] **Installing**: save settings, playlist and podcast progress first, stop playback, then download (with
-      progress in the status line), verify, install and restart. A failed verification or download leaves
+      or "Later" (skipping that version until the next one). Done with Yes/No (rfd shows custom button
+      labels on Windows only with common controls v6 and a manifest); state in `update.txt`
+- [x] **Installing**: download (with progress in the status line) and verify first, then close ampli
+      normally (settings, playlist and podcast progress are saved, playback and casting stop), install and
+      restart. A failed verification or download leaves
       everything as it was and says why
-- [ ] **HTTP stack**: the updater brings `reqwest` (rustls by default) next to ampli's `ureq`. Weigh this
-      against doing the check and the download with ampli's own client and verifying the minisign signature
-      directly (the `minisign-verify` crate), using the updater crate only to install, or not at all
+- [x] **HTTP stack**: decided against the updater crate (reqwest, preview). ampli checks and downloads with
+      its own client, verifies with `minisign-verify`, and installs itself as the updater does: the NSIS
+      installer with `/P /R` (passive, start ampli again) through PowerShell's `Start-Process` (which asks
+      for administrator rights if needed), the AppImage file replaced, the `.app` bundle swapped
+      (`app/src/update.rs`)
 - [ ] Test with two local builds (0.1.0 installed, 0.1.1 offered by a manifest on a local server) on Windows,
       then on Linux (AppImage) and macOS
+  - Tested so far (2026-12-12): the check, the dialog and "Later" remembered, with a local manifest
+    (`AMPLI_UPDATE_MANIFEST`); download and verification (and refusing a changed file) by a test with a
+    throwaway key; the workflow's manifest script on sample files
 - Risks: the updater is in preview and may change; an installer that needs admin rights asks for them;
   antivirus tools may flag an app that downloads and runs an installer, so the download must stay on GitHub's
   addresses and be signed. A lost private key means no more automatic updates for existing installs, so it

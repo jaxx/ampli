@@ -63,6 +63,11 @@ pub trait Controller {
     fn browser_commands(&mut self, _rows: &[usize]) -> Vec<MenuItem> {
         Vec::new()
     }
+    /// Whether the application wants to close (checked every frame), e.g. to install an
+    /// update.
+    fn wants_to_quit(&mut self) -> bool {
+        false
+    }
     /// Something worth telling the user, e.g. a skin that failed to load.
     fn notify(&mut self, message: String) {
         eprintln!("{message}");
@@ -718,6 +723,7 @@ impl<C: Controller> App<'_, C> {
             MenuItem::new("Options >", Action::OpenMenu(MenuKind::Options)),
             MenuItem::new("Preferences...", Action::ShowPreferences),
             MenuItem::Separator,
+            MenuItem::new("Check for updates...", Action::CheckForUpdates),
             MenuItem::new("About ampli...", Action::About),
             MenuItem::new("Exit", Action::Close),
         ]);
@@ -1628,6 +1634,9 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
             }
             self.view = self.controller.view();
             self.apply_window_level();
+            if self.controller.wants_to_quit() {
+                event_loop.exit();
+            }
             self.request_redraw();
             self.next_frame = now + FRAME;
         }

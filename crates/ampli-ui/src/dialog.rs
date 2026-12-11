@@ -449,9 +449,10 @@ enum Setting {
     MediaControls,
     Online,
     Discord,
+    Updates,
 }
 
-const SETTINGS: [Setting; 12] = [
+const SETTINGS: [Setting; 13] = [
     Setting::Crossfade,
     Setting::ReplayGain,
     Setting::Preamp,
@@ -464,6 +465,7 @@ const SETTINGS: [Setting; 12] = [
     Setting::MediaControls,
     Setting::Online,
     Setting::Discord,
+    Setting::Updates,
 ];
 
 const CROSSFADE_STEPS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 8, 10];
@@ -495,6 +497,7 @@ impl Setting {
             Setting::MediaControls => "System media keys and overlay",
             Setting::Online => "Online services",
             Setting::Discord => "Discord status",
+            Setting::Updates => "Check for updates daily",
         }
     }
 
@@ -528,6 +531,7 @@ impl Setting {
             Setting::MediaControls => on_off(p.system_media_controls),
             Setting::Online => on_off(p.online_services),
             Setting::Discord => on_off(p.discord_status),
+            Setting::Updates => on_off(p.check_updates),
         }
     }
 
@@ -566,6 +570,7 @@ impl Setting {
             Setting::MediaControls => p.system_media_controls = !p.system_media_controls,
             Setting::Online => p.online_services = !p.online_services,
             Setting::Discord => p.discord_status = !p.discord_status,
+            Setting::Updates => p.check_updates = !p.check_updates,
         }
         p
     }
