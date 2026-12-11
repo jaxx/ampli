@@ -12,6 +12,7 @@ repository = "https://github.com/jaxx/ampli"
 [workspace.dependencies]
 ampli-core = { path = "crates/ampli-core" }
 ampli-audio = { path = "crates/ampli-audio" }
+ampli-net = { path = "crates/ampli-net" }
 ampli-skin = { path = "crates/ampli-skin" }
 ampli-ui = { path = "crates/ampli-ui" }
 ampli-vis = { path = "crates/ampli-vis" }

@@ -124,7 +124,9 @@ impl Session {
                 Event::OutputError(error) => notices.push(Notice::Output(error)),
                 Event::StreamTitle { id, title } => {
                     if let Some(entry) = self.playlist.get_mut(id) {
+                        // The announcement reads "Artist - Title" already.
                         entry.track.title = Some(title.clone());
+                        entry.track.artist = None;
                         self.revision += 1;
                     }
                     notices.push(Notice::StreamTitle(title));
@@ -145,13 +147,18 @@ impl Session {
                 self.playlist.set_current(id);
                 self.kbps = None;
                 if let (Some(info), Some(entry)) = (&status.info, self.playlist.get_mut(id)) {
-                    // A stream may already have announced its song; the station name only
-                    // fills in until it does.
-                    let is_stream = matches!(entry.track.location, Location::Url(_));
-                    if let Some(title) = info.display_title()
-                        && !(is_stream && entry.track.title.is_some())
-                    {
-                        entry.track.title = Some(title);
+                    // A stream may already have announced its song (the station name only
+                    // fills in until it does), and what an online service said about an
+                    // entry is usually better than the file's tags.
+                    let track = &mut entry.track;
+                    let keep =
+                        track.title.is_some() && (track.is_remote() || track.origin.is_some());
+                    if !keep && let Some(title) = &info.title {
+                        track.title = Some(title.clone());
+                        track.artist = info.artist.clone();
+                    }
+                    if track.album.is_none() {
+                        track.album = info.album.clone();
                     }
                     entry.track.duration = info.duration.or(entry.track.duration);
                     self.revision += 1;
@@ -307,6 +314,16 @@ impl Session {
         if play {
             self.failures = 0;
             self.play_entry(id);
+        }
+    }
+
+    /// Appends tracks (from the browser); with `play`, plays the first of them.
+    pub fn add_tracks(&mut self, tracks: Vec<Track>, play: bool) {
+        let ids: Vec<EntryId> = tracks.into_iter().map(|t| self.playlist.push(t)).collect();
+        self.playlist_changed();
+        if play && let Some(&first) = ids.first() {
+            self.failures = 0;
+            self.play_entry(first);
         }
     }
 

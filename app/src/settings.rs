@@ -2,7 +2,8 @@
 //!
 //! Stored in the user's config folder (`%APPDATA%\ampli`, `~/Library/Application Support/
 //! ampli` or `$XDG_CONFIG_HOME/ampli`), or in `$AMPLI_CONFIG_DIR` when set. `ampli.ini`
-//! holds the settings, `playlist.m3u8` the playlist, `presets.eqf` imported EQ presets, and the `skins` folder the
+//! holds the settings, `playlist.m3u8` the playlist, `presets.eqf` imported EQ presets, the `cache`
+//! folder answers from online services, and the `skins` folder the
 //! skins offered in the skins menu.
 
 use std::collections::HashMap;
@@ -99,6 +100,7 @@ impl Settings {
         l.main_position = get("window.main").and_then(pair);
         l.equalizer_position = get("window.equalizer").and_then(pair);
         l.playlist_position = get("window.playlist").and_then(pair);
+        l.browser_position = get("window.browser").and_then(pair);
         let flag = |key: &str, slot: &mut bool| {
             if let Some(b) = get(key).and_then(boolean) {
                 *slot = b;
@@ -106,12 +108,17 @@ impl Settings {
         };
         flag("window.equalizer_open", &mut l.equalizer_open);
         flag("window.playlist_open", &mut l.playlist_open);
+        flag("window.browser_open", &mut l.browser_open);
         flag("window.main_shade", &mut l.main_shade);
         flag("window.equalizer_shade", &mut l.equalizer_shade);
         flag("window.playlist_shade", &mut l.playlist_shade);
+        flag("window.browser_shade", &mut l.browser_shade);
         flag("window.double_size", &mut l.double_size);
         if let Some((w, h)) = get("window.playlist_size").and_then(pair) {
             l.playlist_size = (w.clamp(0, 100), h.clamp(0, 100));
+        }
+        if let Some((w, h)) = get("window.browser_size").and_then(pair) {
+            l.browser_size = (w.clamp(0, 100), h.clamp(0, 100));
         }
         l.skin = get("window.skin")
             .filter(|p| !p.is_empty())
@@ -169,6 +176,7 @@ impl Settings {
             "preferences.system_media_controls",
             &mut p.system_media_controls,
         );
+        flag("preferences.online_services", &mut p.online_services);
         if let Some(mode) = get("visualizer.mode") {
             p.vis.mode = match mode {
                 "oscilloscope" => VisMode::Oscilloscope,
@@ -196,16 +204,24 @@ impl Settings {
         let _ = writeln!(out, "main = {}", pos(l.main_position));
         let _ = writeln!(out, "equalizer = {}", pos(l.equalizer_position));
         let _ = writeln!(out, "playlist = {}", pos(l.playlist_position));
+        let _ = writeln!(out, "browser = {}", pos(l.browser_position));
         let _ = writeln!(out, "equalizer_open = {}", l.equalizer_open);
         let _ = writeln!(out, "playlist_open = {}", l.playlist_open);
+        let _ = writeln!(out, "browser_open = {}", l.browser_open);
         let _ = writeln!(out, "main_shade = {}", l.main_shade);
         let _ = writeln!(out, "equalizer_shade = {}", l.equalizer_shade);
         let _ = writeln!(out, "playlist_shade = {}", l.playlist_shade);
+        let _ = writeln!(out, "browser_shade = {}", l.browser_shade);
         let _ = writeln!(out, "double_size = {}", l.double_size);
         let _ = writeln!(
             out,
             "playlist_size = {},{}",
             l.playlist_size.0, l.playlist_size.1
+        );
+        let _ = writeln!(
+            out,
+            "browser_size = {},{}",
+            l.browser_size.0, l.browser_size.1
         );
         let skin = l.skin.as_ref().map(|p| p.display().to_string());
         let _ = writeln!(out, "skin = {}", skin.unwrap_or_default());
@@ -241,6 +257,7 @@ impl Settings {
         let _ = writeln!(out, "always_on_top = {}", p.always_on_top);
         let _ = writeln!(out, "snap_windows = {}", p.snap_windows);
         let _ = writeln!(out, "system_media_controls = {}", p.system_media_controls);
+        let _ = writeln!(out, "online_services = {}", p.online_services);
         let _ = writeln!(out, "\n[visualizer]");
         let mode = match p.vis.mode {
             VisMode::Spectrum => "spectrum",
@@ -287,6 +304,11 @@ mod tests {
         let mut s = Settings::default();
         s.layout.main_position = Some((10, -20));
         s.layout.playlist_size = (3, 4);
+        s.layout.browser_position = Some((300, 40));
+        s.layout.browser_open = true;
+        s.layout.browser_shade = true;
+        s.layout.browser_size = (2, 5);
+        s.prefs.online_services = false;
         s.layout.skin = Some(PathBuf::from("C:/skins/a b.wsz"));
         s.layout.double_size = true;
         s.volume = 0.5;

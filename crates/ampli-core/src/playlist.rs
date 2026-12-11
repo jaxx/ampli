@@ -54,7 +54,7 @@ fn file_url_path(rest: &str) -> String {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -75,28 +75,58 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Where an entry was found, for entries that came from an online service. It lets later
+/// features find the entry's page again (a station's votes, a podcast episode's position).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// A station of the Radio Browser directory, by its station id.
+    Radio { station: String },
+    /// A podcast episode: the feed's address and the episode's id in it.
+    Podcast { feed: String, episode: String },
+    /// A file of an Internet Archive item, by the item's identifier.
+    Archive { item: String },
+}
+
 /// A playable item as stored in a playlist.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Track {
     pub location: Location,
-    /// Title from the playlist file or tags, if known.
+    /// Title from the playlist file, tags or the service it came from, if known. Without an
+    /// `artist`, it may already read "Artist - Title".
     pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
     pub duration: Option<Duration>,
+    /// The online service the entry came from; `None` for files and addresses added by hand.
+    pub origin: Option<Origin>,
+}
+
+impl Default for Location {
+    fn default() -> Self {
+        Location::File(PathBuf::new())
+    }
 }
 
 impl Track {
     pub fn new(location: Location) -> Self {
         Track {
             location,
-            title: None,
-            duration: None,
+            ..Track::default()
         }
     }
 
-    /// The title to show: the known title, else the file name without extension, else the URL.
+    /// Whether the entry plays from the network rather than a file.
+    pub fn is_remote(&self) -> bool {
+        matches!(self.location, Location::Url(_))
+    }
+
+    /// The title to show: "Artist - Title" or the known title, else the file name without
+    /// extension, else the URL.
     pub fn display_title(&self) -> String {
-        if let Some(title) = &self.title {
-            return title.clone();
+        match (&self.artist, &self.title) {
+            (Some(artist), Some(title)) => return format!("{artist} - {title}"),
+            (None, Some(title)) => return title.clone(),
+            _ => {}
         }
         match &self.location {
             Location::File(path) => path
@@ -558,6 +588,8 @@ mod tests {
         assert_eq!(t.display_title(), "Song Name");
         t.title = Some("Real Title".into());
         assert_eq!(t.display_title(), "Real Title");
+        t.artist = Some("Band".into());
+        assert_eq!(t.display_title(), "Band - Real Title");
     }
 }
 

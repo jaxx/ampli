@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ampli_audio::{PlayState, ReplayGain, ReplayGainMode, SUPPORTED_EXTENSIONS};
 use ampli_core::{
-    EqPreset, Location, RepeatMode, builtin_presets, format_time, parse_eqf, write_eqf,
+    EqPreset, Location, Origin, RepeatMode, builtin_presets, format_time, parse_eqf, write_eqf,
 };
 use ampli_ui::{
     Action, Controller, GainMode, MenuItem, MenuKind, PlaylistRow, PlaylistView, Preferences,
@@ -16,11 +16,14 @@ use ampli_ui::{
 };
 use ampli_vis::{Analyzer, VisFrame};
 
+use crate::browser::{Browser, Outcome};
 use crate::media::{MediaCommand, MediaKeys, MediaState};
 use crate::session::{Notice, Reorder, Session};
 
 /// How long a message replaces the title in the main window.
 const MESSAGE_TIME: Duration = Duration::from_secs(5);
+/// Cached answers from online services older than this are deleted at start.
+const CACHE_LIFETIME: Duration = Duration::from_secs(30 * 24 * 3600);
 
 pub struct Gui {
     pub session: Session,
@@ -42,6 +45,17 @@ pub struct Gui {
     /// The main window, for system media controls (Windows needs it).
     window: Option<*mut c_void>,
     media: Option<MediaKeys>,
+    browser: Browser,
+}
+
+/// The HTTP client for online services, caching in the config folder's `cache` folder.
+fn online_client(config_dir: Option<&Path>) -> ampli_net::Client {
+    let cache = config_dir.map(|d| ampli_net::Cache::new(d.join("cache")));
+    if let Some(cache) = cache.clone() {
+        // Old answers are cleaned up in the background.
+        std::thread::spawn(move || cache.prune(CACHE_LIFETIME));
+    }
+    ampli_net::Client::new(cache)
 }
 
 const PLAYLIST_EXTENSIONS: [&str; 3] = ["m3u", "m3u8", "pls"];
@@ -70,6 +84,8 @@ impl Gui {
             message: None,
             window: None,
             media: None,
+            // The online sources (radio directory, podcasts, ...) are added here.
+            browser: Browser::new(online_client(config_dir), Vec::new()),
         };
         gui.rebuild_presets();
         gui.apply_prefs();
@@ -89,6 +105,7 @@ impl Gui {
             },
             preamp_db: f32::from(p.replay_gain_preamp_db),
         });
+        self.browser.client().set_online(p.online_services);
         match (p.system_media_controls, self.media.is_some()) {
             (true, false) if self.window.is_some() || !cfg!(windows) => {
                 match MediaKeys::new(self.window) {
@@ -223,8 +240,22 @@ impl Gui {
             Location::Url(u) => u.clone(),
         };
         let mut text = format!("{}\n\n{location}", t.display_title());
+        if let Some(artist) = &t.artist {
+            text.push_str(&format!("\nArtist: {artist}"));
+        }
+        if let Some(album) = &t.album {
+            text.push_str(&format!("\nAlbum: {album}"));
+        }
         if let Some(d) = t.duration {
             text.push_str(&format!("\nLength: {}", format_time(d)));
+        }
+        match &t.origin {
+            Some(Origin::Radio { .. }) => text.push_str("\nFrom: Radio Browser"),
+            Some(Origin::Podcast { feed, .. }) => text.push_str(&format!("\nPodcast feed: {feed}")),
+            Some(Origin::Archive { item }) => {
+                text.push_str(&format!("\nFrom: Internet Archive ({item})"));
+            }
+            None => {}
         }
         if let Location::File(p) = &t.location
             && let Ok(meta) = std::fs::metadata(p)
@@ -293,6 +324,21 @@ impl Gui {
         }
     }
 
+    fn browser_outcome(&mut self, outcome: Option<Outcome>) {
+        match outcome {
+            Some(Outcome::Play(tracks)) => self.session.add_tracks(tracks, true),
+            Some(Outcome::Add(tracks)) => {
+                let what = match tracks.len() {
+                    1 => "1 entry".to_owned(),
+                    n => format!("{n} entries"),
+                };
+                self.session.add_tracks(tracks, false);
+                self.show_message(format!("Added {what} to the playlist"));
+            }
+            None => {}
+        }
+    }
+
     fn save_playlist(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Save playlist")
@@ -327,6 +373,10 @@ impl Controller for Gui {
         for command in commands {
             self.media_command(command);
         }
+        for outcome in self.browser.poll() {
+            self.browser_outcome(Some(outcome));
+        }
+        let browser = self.browser.view();
         let rows = self.rows();
         let session = &self.session;
         let status = session.player.status();
@@ -408,6 +458,7 @@ impl Controller for Gui {
             prefs: self.prefs,
             vis,
             media_keys_handled: self.media.is_some(),
+            browser,
         }
     }
 
@@ -506,6 +557,22 @@ impl Controller for Gui {
             Action::About => self.about(),
             Action::OpenSkinsFolder => self.open_skins_folder(),
 
+            Action::BrowserSource(i) => self.browser.select(i),
+            Action::BrowserSearch(query) => self.browser.search(&query),
+            Action::BrowserOpen(row) => {
+                let outcome = self.browser.open(row);
+                self.browser_outcome(outcome);
+            }
+            Action::BrowserPlay(rows) => {
+                let outcome = self.browser.take(&rows, true);
+                self.browser_outcome(outcome);
+            }
+            Action::BrowserAdd(rows) => {
+                let outcome = self.browser.take(&rows, false);
+                self.browser_outcome(outcome);
+            }
+            Action::BrowserBack => self.browser.back(),
+
             // Window actions are handled by the UI.
             Action::LoadSkin
             | Action::SelectSkin(_)
@@ -519,6 +586,7 @@ impl Controller for Gui {
             | Action::ToggleDoubleSize
             | Action::ToggleEqualizer
             | Action::TogglePlaylist
+            | Action::ToggleBrowser
             | Action::DragWindow
             | Action::ResizeWindow
             | Action::OpenMenu(_) => {}
@@ -569,6 +637,7 @@ impl Controller for Gui {
             | MenuKind::Context
             | MenuKind::Visualizer
             | MenuKind::PlaylistItems
+            | MenuKind::BrowserItems
             | MenuKind::Skins => Vec::new(),
         }
     }
@@ -599,6 +668,10 @@ impl Controller for Gui {
 
     fn notify(&mut self, message: String) {
         self.show_message(message);
+    }
+
+    fn browser_shown(&mut self) {
+        self.browser.shown();
     }
 
     fn choose_skin(&mut self) -> Option<PathBuf> {

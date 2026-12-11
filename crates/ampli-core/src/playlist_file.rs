@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::playlist::{Location, Track};
+use crate::playlist::{Location, Origin, Track, percent_decode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaylistFormat {
@@ -57,9 +57,71 @@ fn parse_seconds(s: &str) -> Option<Duration> {
     (secs >= 0).then(|| Duration::from_secs(secs as u64))
 }
 
+/// Writes an origin as `kind?key=value&...` for the `#AMPLI-ORIGIN:` line.
+fn origin_to_string(origin: &Origin) -> String {
+    let (kind, fields): (&str, Vec<(&str, &str)>) = match origin {
+        Origin::Radio { station } => ("radio", vec![("station", station)]),
+        Origin::Podcast { feed, episode } => {
+            ("podcast", vec![("feed", feed), ("episode", episode)])
+        }
+        Origin::Archive { item } => ("archive", vec![("item", item)]),
+    };
+    let query: Vec<String> = fields
+        .into_iter()
+        .map(|(k, v)| format!("{k}={}", percent_encode(v)))
+        .collect();
+    format!("{kind}?{}", query.join("&"))
+}
+
+fn origin_from_str(s: &str) -> Option<Origin> {
+    let (kind, query) = s.trim().split_once('?')?;
+    let fields: BTreeMap<&str, String> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (k, percent_decode(v)))
+        .collect();
+    let field = |name: &str| fields.get(name).filter(|v| !v.is_empty()).cloned();
+    match kind {
+        "radio" => Some(Origin::Radio {
+            station: field("station")?,
+        }),
+        "podcast" => Some(Origin::Podcast {
+            feed: field("feed")?,
+            episode: field("episode")?,
+        }),
+        "archive" => Some(Origin::Archive {
+            item: field("item")?,
+        }),
+        _ => None,
+    }
+}
+
+/// Escapes what would break an `#AMPLI-ORIGIN:` line: `%`, `&`, `=`, `?`, controls and spaces.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() || " %&=?#".contains(c) {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                let _ = write!(out, "%{b:02X}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+/// Reads extended M3U: `#EXTINF` (length and title), `#EXTART` (artist), `#EXTALB` (album)
+/// and ampli's own `#AMPLI-ORIGIN` lines. Other players skip the lines they don't know.
 pub fn parse_m3u(text: &str, base_dir: &Path) -> Vec<Track> {
     let mut tracks = Vec::new();
-    let mut pending_info: Option<(Option<Duration>, Option<String>)> = None;
+    let mut pending = Track::default();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -67,20 +129,32 @@ pub fn parse_m3u(text: &str, base_dir: &Path) -> Vec<Track> {
         }
         if let Some(info) = line.strip_prefix("#EXTINF:") {
             let (secs, title) = info.split_once(',').unwrap_or((info, ""));
-            let title = title.trim();
-            pending_info = Some((
-                parse_seconds(secs),
-                (!title.is_empty()).then(|| title.to_owned()),
-            ));
+            pending.duration = parse_seconds(secs);
+            pending.title = non_empty(title);
+            continue;
+        }
+        if let Some(artist) = line.strip_prefix("#EXTART:") {
+            pending.artist = non_empty(artist);
+            continue;
+        }
+        if let Some(album) = line.strip_prefix("#EXTALB:") {
+            pending.album = non_empty(album);
+            continue;
+        }
+        if let Some(origin) = line.strip_prefix("#AMPLI-ORIGIN:") {
+            pending.origin = origin_from_str(origin);
             continue;
         }
         if line.starts_with('#') {
             continue;
         }
-        let mut track = Track::new(Location::parse(line, Some(base_dir)));
-        if let Some((duration, title)) = pending_info.take() {
-            track.duration = duration;
-            track.title = title;
+        let mut track = std::mem::take(&mut pending);
+        track.location = Location::parse(line, Some(base_dir));
+        // `#EXTINF` holds "Artist - Title" for other players; keep the title on its own.
+        if let (Some(artist), Some(title)) = (&track.artist, &track.title)
+            && let Some(rest) = title.strip_prefix(&format!("{artist} - "))
+        {
+            track.title = Some(rest.to_owned());
         }
         tracks.push(track);
     }
@@ -132,6 +206,15 @@ fn location_string(location: &Location) -> String {
     }
 }
 
+/// Text from online services may contain line breaks, which would end a playlist line.
+fn one_line(s: &str) -> String {
+    s.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn seconds_or_unknown(duration: Option<Duration>) -> i64 {
     duration.map_or(-1, |d| d.as_secs() as i64)
 }
@@ -144,8 +227,17 @@ pub fn write_m3u<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> String {
             out,
             "#EXTINF:{},{}",
             seconds_or_unknown(track.duration),
-            track.display_title()
+            one_line(&track.display_title())
         );
+        if let Some(artist) = &track.artist {
+            let _ = writeln!(out, "#EXTART:{}", one_line(artist));
+        }
+        if let Some(album) = &track.album {
+            let _ = writeln!(out, "#EXTALB:{}", one_line(album));
+        }
+        if let Some(origin) = &track.origin {
+            let _ = writeln!(out, "#AMPLI-ORIGIN:{}", origin_to_string(origin));
+        }
         let _ = writeln!(out, "{}", location_string(&track.location));
     }
     out
@@ -220,6 +312,51 @@ mod tests {
             assert_eq!(parsed[0], tracks[0], "{format:?}");
             assert_eq!(parsed[1].location, tracks[1].location, "{format:?}");
         }
+    }
+
+    #[test]
+    fn m3u_keeps_artist_album_and_origin() {
+        let mut radio = Track::new(Location::Url("https://stream.example/jazz".into()));
+        radio.title = Some("Jazz FM".into());
+        radio.origin = Some(Origin::Radio {
+            station: "9617a958-0601-11e8-ae97-52543be04c81".into(),
+        });
+        let mut episode = Track::new(Location::Url("https://cdn.example/ep1.mp3".into()));
+        episode.title = Some("Episode 1:\nPilot".into());
+        episode.artist = Some("The Show".into());
+        episode.album = Some("The Show Feed".into());
+        episode.duration = Some(Duration::from_secs(3600));
+        episode.origin = Some(Origin::Podcast {
+            feed: "https://feeds.example/show?format=rss&x=1".into(),
+            episode: "tag:example.com,2026:ep 1%".into(),
+        });
+        let mut archive = Track::new(Location::Url(
+            "https://archive.org/download/x/1.flac".into(),
+        ));
+        archive.title = Some("Scarlet Begonias".into());
+        archive.origin = Some(Origin::Archive {
+            item: "gd1977-05-08".into(),
+        });
+        let tracks = vec![radio, episode, archive];
+        let text = write_m3u(&tracks);
+        assert!(
+            text.contains("#EXTINF:3600,The Show - Episode 1: Pilot\n"),
+            "other players see one line with the artist: {text}"
+        );
+        let parsed = parse_m3u(&text, Path::new(BASE));
+        assert_eq!(parsed[0], tracks[0]);
+        let mut expected = tracks[1].clone();
+        expected.title = Some("Episode 1: Pilot".into());
+        assert_eq!(parsed[1], expected);
+        assert_eq!(parsed[2], tracks[2]);
+    }
+
+    #[test]
+    fn unknown_origins_are_ignored() {
+        let text = "#AMPLI-ORIGIN:future?x=1\nhttp://a/\n#AMPLI-ORIGIN:radio?station=\nhttp://b/\n";
+        let parsed = parse_m3u(text, Path::new(BASE));
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed.iter().all(|t| t.origin.is_none()));
     }
 
     #[test]

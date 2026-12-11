@@ -9,37 +9,99 @@ use ampli_vis::{Falloff, VisMode};
 use crate::view::{Action, GainMode, Key, Pane, Pointer, Preferences, View};
 
 const WIDTH: i32 = 275;
-const TITLE: Rect = Rect::new(0, 0, WIDTH, 14);
+const TITLE: Rect = Rect::new(0, 0, WIDTH, TITLE_HEIGHT);
 const CLOSE: Rect = Rect::new(WIDTH - 14, 2, 10, 10);
-const ROW: i32 = LIST_FONT_HEIGHT + 4;
+pub(crate) const ROW: i32 = LIST_FONT_HEIGHT + 4;
 
-/// Title bar, border and close box shared by the dialogs.
-fn frame(skin: &Skin, canvas: &mut Bitmap, title: &str, focused: bool, close_pressed: bool) {
+/// The title bar's height.
+pub(crate) const TITLE_HEIGHT: i32 = 14;
+
+/// The close box of a dialog `width` pixels wide.
+pub(crate) fn close_rect(width: i32) -> Rect {
+    Rect::new(width - 14, 2, 10, 10)
+}
+
+/// The windowshade box, left of the close box.
+pub(crate) fn shade_rect(width: i32) -> Rect {
+    Rect::new(width - 26, 2, 10, 10)
+}
+
+fn bar_color(skin: &Skin, focused: bool) -> u32 {
     let style = &skin.playlist_style;
-    let (w, h) = (canvas.width(), canvas.height());
-    canvas.fill(Rect::new(0, 0, w, h), style.normal_bg);
-    let bar = if focused {
+    if focused {
         mix(style.selected_bg, style.normal, 0.25)
     } else {
         mix(style.normal_bg, style.selected_bg, 0.6)
-    };
-    canvas.fill(TITLE, bar);
-    let text = if focused { style.current } else { style.normal };
-    draw_list_text(canvas, 6, 3, title, text, TITLE);
-    let close = Rect::new(CLOSE.x, CLOSE.y, CLOSE.w, CLOSE.h);
-    canvas.fill(
-        close,
-        if close_pressed {
-            style.selected_bg
-        } else {
-            mix(bar, style.normal_bg, 0.5)
-        },
-    );
-    // A small cross.
-    for i in 2..8 {
-        canvas.set(close.x + i, close.y + i, text);
-        canvas.set(close.x + 9 - i, close.y + i, text);
     }
+}
+
+fn title_text_color(skin: &Skin, focused: bool) -> u32 {
+    let style = &skin.playlist_style;
+    if focused { style.current } else { style.normal }
+}
+
+/// Glyphs of the title-bar boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleGlyph {
+    Close,
+    Shade,
+}
+
+/// A box in the title bar.
+pub(crate) fn title_button(
+    skin: &Skin,
+    canvas: &mut Bitmap,
+    r: Rect,
+    glyph: TitleGlyph,
+    focused: bool,
+    pressed: bool,
+) {
+    let style = &skin.playlist_style;
+    let fill = if pressed {
+        style.selected_bg
+    } else {
+        mix(bar_color(skin, focused), style.normal_bg, 0.5)
+    };
+    canvas.fill(r, fill);
+    let ink = title_text_color(skin, focused);
+    for i in 2..8 {
+        match glyph {
+            TitleGlyph::Close => {
+                canvas.set(r.x + i, r.y + i, ink);
+                canvas.set(r.x + 9 - i, r.y + i, ink);
+            }
+            TitleGlyph::Shade => {
+                canvas.set(r.x + i, r.y + 6, ink);
+                canvas.set(r.x + i, r.y + 7, ink);
+            }
+        }
+    }
+}
+
+/// Title bar, border and close box shared by the dialogs.
+pub(crate) fn frame(
+    skin: &Skin,
+    canvas: &mut Bitmap,
+    title: &str,
+    focused: bool,
+    close_pressed: bool,
+) {
+    let style = &skin.playlist_style;
+    let (w, h) = (canvas.width(), canvas.height());
+    canvas.fill(Rect::new(0, 0, w, h), style.normal_bg);
+    let bar = Rect::new(0, 0, w, TITLE_HEIGHT);
+    canvas.fill(bar, bar_color(skin, focused));
+    let text = title_text_color(skin, focused);
+    let room = Rect::new(0, 0, shade_rect(w).x - 4, TITLE_HEIGHT);
+    draw_list_text(canvas, 6, 3, title, text, room);
+    title_button(
+        skin,
+        canvas,
+        close_rect(w),
+        TitleGlyph::Close,
+        focused,
+        close_pressed,
+    );
     canvas.frame(
         Rect::new(0, 0, w, h),
         mix(style.normal_bg, style.normal, 0.5),
@@ -47,7 +109,7 @@ fn frame(skin: &Skin, canvas: &mut Bitmap, title: &str, focused: bool, close_pre
 }
 
 /// A text button.
-fn button(skin: &Skin, canvas: &mut Bitmap, r: Rect, label: &str, pressed: bool) {
+pub(crate) fn button(skin: &Skin, canvas: &mut Bitmap, r: Rect, label: &str, pressed: bool) {
     let style = &skin.playlist_style;
     canvas.fill(
         r,
@@ -72,17 +134,158 @@ enum Part {
     Row(usize),
 }
 
+/// A one-line text field with a blinking caret, in the dialogs' style.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TextField {
+    text: String,
+    /// Caret position in characters.
+    caret: usize,
+    /// Time since the last edit, for the caret's blinking.
+    clock: Duration,
+}
+
+impl TextField {
+    /// Replaces the text and puts the caret after it.
+    pub fn set(&mut self, text: &str) {
+        self.text = text.trim().to_owned();
+        self.caret = self.text.chars().count();
+        self.clock = Duration::ZERO;
+    }
+
+    pub fn value(&self) -> &str {
+        &self.text
+    }
+
+    pub fn tick(&mut self, dt: Duration) {
+        self.clock += dt;
+    }
+
+    fn byte_index(&self, chars: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(chars)
+            .map_or(self.text.len(), |(i, _)| i)
+    }
+
+    /// Inserts typed or pasted text at the caret; a line break ends it.
+    pub fn insert(&mut self, s: &str) {
+        for c in s.chars() {
+            if c == '\n' || c == '\r' {
+                break;
+            }
+            if c.is_control() {
+                continue;
+            }
+            let at = self.byte_index(self.caret);
+            self.text.insert(at, c);
+            self.caret += 1;
+        }
+        self.clock = Duration::ZERO;
+    }
+
+    /// Handles an editing key. Returns `false` for keys a field has no use for.
+    pub fn key(&mut self, key: Key) -> bool {
+        let len = self.text.chars().count();
+        match key {
+            Key::Left => self.caret = self.caret.saturating_sub(1),
+            Key::Right => self.caret = (self.caret + 1).min(len),
+            Key::Home => self.caret = 0,
+            Key::End => self.caret = len,
+            Key::Backspace => {
+                if self.caret > 0 {
+                    self.caret -= 1;
+                    let at = self.byte_index(self.caret);
+                    self.text.remove(at);
+                }
+            }
+            Key::Delete => {
+                if self.caret < len {
+                    let at = self.byte_index(self.caret);
+                    self.text.remove(at);
+                }
+            }
+            Key::SelectAll => {
+                self.text.clear();
+                self.caret = 0;
+            }
+            _ => return false,
+        }
+        self.clock = Duration::ZERO;
+        true
+    }
+
+    /// First visible character in a field `rect` wide, so the caret stays in view.
+    fn scroll(&self, rect: Rect) -> usize {
+        let room = rect.w - 6;
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut start = 0;
+        while start < self.caret {
+            let shown: String = chars[start..self.caret].iter().collect();
+            if list_text_width(&shown) <= room {
+                break;
+            }
+            start += 1;
+        }
+        start
+    }
+
+    /// Puts the caret at the character boundary nearest to `x`.
+    pub fn click(&mut self, rect: Rect, x: i32) {
+        let start = self.scroll(rect);
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut caret = chars.len();
+        for i in start..=chars.len() {
+            let shown: String = chars[start..i].iter().collect();
+            if rect.x + 3 + list_text_width(&shown) >= x {
+                caret = i;
+                break;
+            }
+        }
+        self.caret = caret;
+        self.clock = Duration::ZERO;
+    }
+
+    /// Draws the field; `placeholder` shows dimmed while it is empty.
+    pub fn render(
+        &self,
+        skin: &Skin,
+        canvas: &mut Bitmap,
+        rect: Rect,
+        focused: bool,
+        placeholder: &str,
+    ) {
+        let style = &skin.playlist_style;
+        canvas.fill(rect, mix(style.normal_bg, style.selected_bg, 0.35));
+        canvas.frame(rect, mix(style.normal_bg, style.normal, 0.6));
+        let inner = Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2);
+        if self.text.is_empty() && !placeholder.is_empty() {
+            let dim = mix(style.normal_bg, style.normal, 0.5);
+            draw_list_text(canvas, rect.x + 3, rect.y + 2, placeholder, dim, inner);
+        }
+        let start = self.scroll(rect);
+        let shown: String = self.text.chars().skip(start).collect();
+        draw_list_text(canvas, rect.x + 3, rect.y + 2, &shown, style.current, inner);
+        if focused && (self.clock.as_millis() / 500).is_multiple_of(2) {
+            let before: String = self
+                .text
+                .chars()
+                .skip(start)
+                .take(self.caret - start)
+                .collect();
+            let x = rect.x + 3 + list_text_width(&before);
+            canvas.fill(Rect::new(x, rect.y + 2, 1, rect.h - 4), style.current);
+        }
+    }
+}
+
 /// The URL box: a text field with OK and Cancel.
 #[derive(Debug, Clone, Default)]
 pub struct PromptWindow {
     /// Play the stream right away instead of adding it to the playlist.
     pub play: bool,
-    text: String,
-    /// Caret position in characters.
-    caret: usize,
+    field: TextField,
     focused: bool,
     pressed: Option<Part>,
-    clock: Duration,
 }
 
 const PROMPT_HEIGHT: i32 = 66;
@@ -98,40 +301,16 @@ impl PromptWindow {
     /// Resets the box for a new question, with `initial` in the field and the caret after it.
     pub fn open(&mut self, play: bool, initial: &str) {
         self.play = play;
-        self.text = initial.trim().to_owned();
-        self.caret = self.text.chars().count();
+        self.field.set(initial);
         self.pressed = None;
-        self.clock = Duration::ZERO;
     }
 
     pub fn value(&self) -> &str {
-        &self.text
-    }
-
-    fn byte_index(&self, chars: usize) -> usize {
-        self.text
-            .char_indices()
-            .nth(chars)
-            .map_or(self.text.len(), |(i, _)| i)
-    }
-
-    fn insert(&mut self, s: &str) {
-        for c in s.chars() {
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            if c.is_control() {
-                continue;
-            }
-            let at = self.byte_index(self.caret);
-            self.text.insert(at, c);
-            self.caret += 1;
-        }
-        self.clock = Duration::ZERO;
+        self.field.value()
     }
 
     fn submit(&self) -> Option<Action> {
-        let url = self.text.trim();
+        let url = self.value().trim();
         (!url.is_empty()).then(|| Action::UrlEntered {
             url: url.to_owned(),
             play: self.play,
@@ -150,21 +329,6 @@ impl PromptWindow {
         .find(|(r, _)| r.contains(x, y))
         .map(|(_, p)| p)
     }
-
-    /// First visible character, so the caret stays in view.
-    fn scroll(&self) -> usize {
-        let room = FIELD.w - 6;
-        let chars: Vec<char> = self.text.chars().collect();
-        let mut start = 0;
-        while start < self.caret {
-            let shown: String = chars[start..self.caret].iter().collect();
-            if list_text_width(&shown) <= room {
-                break;
-            }
-            start += 1;
-        }
-        start
-    }
 }
 
 impl Pane for PromptWindow {
@@ -177,28 +341,14 @@ impl Pane for PromptWindow {
     }
 
     fn tick(&mut self, dt: Duration) {
-        self.clock += dt;
+        self.field.tick(dt);
     }
 
     fn pointer_down(&mut self, p: Pointer, _view: &View) -> Option<Action> {
         let part = self.part_at(p.x, p.y)?;
         match part {
             Part::Title => return Some(Action::DragWindow),
-            Part::Field => {
-                // Put the caret at the nearest character boundary.
-                let start = self.scroll();
-                let chars: Vec<char> = self.text.chars().collect();
-                let mut caret = chars.len();
-                for i in start..=chars.len() {
-                    let shown: String = chars[start..i].iter().collect();
-                    if FIELD.x + 3 + list_text_width(&shown) >= p.x {
-                        caret = i;
-                        break;
-                    }
-                }
-                self.caret = caret;
-                self.clock = Duration::ZERO;
-            }
+            Part::Field => self.field.click(FIELD, p.x),
             _ => self.pressed = Some(part),
         }
         None
@@ -225,39 +375,23 @@ impl Pane for PromptWindow {
     }
 
     fn key(&mut self, key: Key, _shift: bool, _view: &View) -> Option<Option<Action>> {
-        let len = self.text.chars().count();
-        self.clock = Duration::ZERO;
         match key {
             Key::Enter => return Some(self.submit()),
             Key::Escape => return Some(Some(Action::CloseDialog)),
-            Key::Left => self.caret = self.caret.saturating_sub(1),
-            Key::Right => self.caret = (self.caret + 1).min(len),
-            Key::Home | Key::Up | Key::PageUp => self.caret = 0,
-            Key::End | Key::Down | Key::PageDown => self.caret = len,
-            Key::Backspace => {
-                if self.caret > 0 {
-                    self.caret -= 1;
-                    let at = self.byte_index(self.caret);
-                    self.text.remove(at);
-                }
-            }
-            Key::Delete => {
-                if self.caret < len {
-                    let at = self.byte_index(self.caret);
-                    self.text.remove(at);
-                }
-            }
-            Key::SelectAll => {
-                self.text.clear();
-                self.caret = 0;
-            }
-        }
+            Key::Up | Key::PageUp => self.field.key(Key::Home),
+            Key::Down | Key::PageDown => self.field.key(Key::End),
+            other => self.field.key(other),
+        };
         // Every key stays in the box (no playback shortcuts while typing).
         Some(None)
     }
 
+    fn takes_text(&self) -> bool {
+        true
+    }
+
     fn text(&mut self, text: &str) -> Option<Action> {
-        self.insert(text);
+        self.field.insert(text);
         None
     }
 
@@ -288,29 +422,7 @@ impl Pane for PromptWindow {
             style.normal,
             all,
         );
-        canvas.fill(FIELD, mix(style.normal_bg, style.selected_bg, 0.35));
-        canvas.frame(FIELD, mix(style.normal_bg, style.normal, 0.6));
-        let start = self.scroll();
-        let shown: String = self.text.chars().skip(start).collect();
-        let inner = Rect::new(FIELD.x + 1, FIELD.y + 1, FIELD.w - 2, FIELD.h - 2);
-        draw_list_text(
-            canvas,
-            FIELD.x + 3,
-            FIELD.y + 2,
-            &shown,
-            style.current,
-            inner,
-        );
-        if self.focused && (self.clock.as_millis() / 500).is_multiple_of(2) {
-            let before: String = self
-                .text
-                .chars()
-                .skip(start)
-                .take(self.caret - start)
-                .collect();
-            let x = FIELD.x + 3 + list_text_width(&before);
-            canvas.fill(Rect::new(x, FIELD.y + 2, 1, FIELD.h - 4), style.current);
-        }
+        self.field.render(skin, canvas, FIELD, self.focused, "");
         button(skin, canvas, OK, "OK", self.pressed == Some(Part::Ok));
         button(
             skin,
@@ -335,9 +447,10 @@ enum Setting {
     OnTop,
     Snap,
     MediaControls,
+    Online,
 }
 
-const SETTINGS: [Setting; 10] = [
+const SETTINGS: [Setting; 11] = [
     Setting::Crossfade,
     Setting::ReplayGain,
     Setting::Preamp,
@@ -348,6 +461,7 @@ const SETTINGS: [Setting; 10] = [
     Setting::OnTop,
     Setting::Snap,
     Setting::MediaControls,
+    Setting::Online,
 ];
 
 const CROSSFADE_STEPS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 8, 10];
@@ -377,6 +491,7 @@ impl Setting {
             Setting::OnTop => "Always on top",
             Setting::Snap => "Snap windows together",
             Setting::MediaControls => "System media keys and overlay",
+            Setting::Online => "Online services",
         }
     }
 
@@ -408,6 +523,7 @@ impl Setting {
             Setting::OnTop => on_off(p.always_on_top),
             Setting::Snap => on_off(p.snap_windows),
             Setting::MediaControls => on_off(p.system_media_controls),
+            Setting::Online => on_off(p.online_services),
         }
     }
 
@@ -444,6 +560,7 @@ impl Setting {
             Setting::OnTop => p.always_on_top = !p.always_on_top,
             Setting::Snap => p.snap_windows = !p.snap_windows,
             Setting::MediaControls => p.system_media_controls = !p.system_media_controls,
+            Setting::Online => p.online_services = !p.online_services,
         }
         p
     }

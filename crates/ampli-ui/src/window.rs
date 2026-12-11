@@ -14,6 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{Icon, Window, WindowAttributes, WindowId, WindowLevel};
 
+use crate::browser_window::BrowserWindow;
 use crate::dialog::{PrefsWindow, PromptWindow};
 use crate::dock;
 use crate::eq_window::EqWindow;
@@ -50,6 +51,8 @@ pub trait Controller {
     fn choose_skin(&mut self) -> Option<PathBuf> {
         None
     }
+    /// The browser window was shown: a good time to load what it lists.
+    fn browser_shown(&mut self) {}
     /// Something worth telling the user, e.g. a skin that failed to load.
     fn notify(&mut self, message: String) {
         eprintln!("{message}");
@@ -77,6 +80,11 @@ pub struct Layout {
     pub double_size: bool,
     /// Playlist size beyond the minimum, in resize steps.
     pub playlist_size: (i32, i32),
+    pub browser_position: Option<(i32, i32)>,
+    pub browser_open: bool,
+    pub browser_shade: bool,
+    /// Browser size beyond the minimum, in resize steps.
+    pub browser_size: (i32, i32),
     /// The skin in use; `None` is the built-in one.
     pub skin: Option<PathBuf>,
 }
@@ -97,6 +105,9 @@ pub fn run<C: Controller>(
     let mut pl = PlaylistWindow::new();
     pl.shade = layout.playlist_shade;
     (pl.width_steps, pl.height_steps) = layout.playlist_size;
+    let mut browser = BrowserWindow::new();
+    browser.shade = layout.browser_shade;
+    (browser.width_steps, browser.height_steps) = layout.browser_size;
     let mut app = App {
         controller,
         skin,
@@ -106,8 +117,10 @@ pub fn run<C: Controller>(
         pl,
         prefs: PrefsWindow::new(),
         prompt: PromptWindow::new(),
-        hosts: [None, None, None, None, None],
-        open: [true, false, false, false, false],
+        browser,
+        browser_wanted: false,
+        hosts: [None, None, None, None, None, None],
+        open: [true, false, false, false, false, false],
         popup: None,
         cursor: [PhysicalPosition::new(0.0, 0.0); KINDS.len()],
         always_on_top: false,
@@ -121,6 +134,9 @@ pub fn run<C: Controller>(
     };
     app.open[Kind::Equalizer as usize] = app.layout.equalizer_open;
     app.open[Kind::Playlist as usize] = app.layout.playlist_open;
+    // Shown once the controller has something to browse (see `resumed`).
+    app.open[Kind::Browser as usize] = false;
+    app.browser_wanted = app.layout.browser_open;
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -132,20 +148,30 @@ enum Kind {
     Playlist = 2,
     Preferences = 3,
     Prompt = 4,
+    Browser = 5,
 }
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 6] = [
     Kind::Main,
     Kind::Equalizer,
     Kind::Playlist,
     Kind::Preferences,
     Kind::Prompt,
+    Kind::Browser,
 ];
 
 impl Kind {
-    /// The classic windows dock and snap; dialogs float on their own.
+    /// The classic windows and the browser dock and snap; dialogs float on their own.
     fn docks(self) -> bool {
-        matches!(self, Kind::Main | Kind::Equalizer | Kind::Playlist)
+        matches!(
+            self,
+            Kind::Main | Kind::Equalizer | Kind::Playlist | Kind::Browser
+        )
+    }
+
+    /// Windows the user resizes by dragging their corner.
+    fn resizable(self) -> bool {
+        matches!(self, Kind::Playlist | Kind::Browser)
     }
 }
 
@@ -242,11 +268,14 @@ struct App<'a, C> {
     pl: PlaylistWindow,
     prefs: PrefsWindow,
     prompt: PromptWindow,
-    hosts: [Option<Host>; 5],
+    browser: BrowserWindow,
+    /// The browser was open last time: show it once there is something to browse.
+    browser_wanted: bool,
+    hosts: [Option<Host>; KINDS.len()],
     /// Which windows are shown.
-    open: [bool; 5],
+    open: [bool; KINDS.len()],
     popup: Option<Popup>,
-    cursor: [PhysicalPosition<f64>; 5],
+    cursor: [PhysicalPosition<f64>; KINDS.len()],
     /// The window level currently applied.
     always_on_top: bool,
     modifiers: ModifiersState,
@@ -267,6 +296,7 @@ impl<C: Controller> App<'_, C> {
             Kind::Playlist => &self.pl,
             Kind::Preferences => &self.prefs,
             Kind::Prompt => &self.prompt,
+            Kind::Browser => &self.browser,
         }
     }
 
@@ -277,7 +307,32 @@ impl<C: Controller> App<'_, C> {
             Kind::Playlist => &mut self.pl,
             Kind::Preferences => &mut self.prefs,
             Kind::Prompt => &mut self.prompt,
+            Kind::Browser => &mut self.browser,
         }
+    }
+
+    /// Full (not windowshaded) size of a resizable window, in skin pixels.
+    fn full_size(&self, kind: Kind) -> (i32, i32) {
+        match kind {
+            Kind::Browser => (self.browser.width(), self.browser.height()),
+            _ => (self.pl.width(), self.pl.height()),
+        }
+    }
+
+    /// Resizes a resizable window to about `w` x `h` skin pixels (it snaps to its steps).
+    /// Returns whether the size changed.
+    fn resize_pane(&mut self, kind: Kind, w: i32, h: i32) -> bool {
+        let before = self.full_size(kind);
+        match kind {
+            Kind::Browser => self.browser.resize_to(w, h),
+            _ => self.pl.resize_to(w, h),
+        }
+        self.full_size(kind) != before
+    }
+
+    /// Whether the browser has anything to show (it stays hidden otherwise).
+    fn can_browse(&self) -> bool {
+        !self.view.browser.sources.is_empty()
     }
 
     fn host(&self, kind: Kind) -> Option<&Host> {
@@ -405,6 +460,7 @@ impl<C: Controller> App<'_, C> {
             Kind::Main => app.main.shade = !app.main.shade,
             Kind::Equalizer => app.eq.shade = !app.eq.shade,
             Kind::Playlist => app.pl.shade = !app.pl.shade,
+            Kind::Browser => app.browser.shade = !app.browser.shade,
             Kind::Preferences | Kind::Prompt => {}
         });
     }
@@ -439,6 +495,9 @@ impl<C: Controller> App<'_, C> {
     }
 
     fn start_drag(&mut self, kind: Kind, resize: bool) {
+        if resize && !kind.resizable() {
+            return;
+        }
         let (Some(grab), Some(pos)) = (
             self.screen_cursor(kind),
             self.host(kind).and_then(Host::position),
@@ -462,7 +521,7 @@ impl<C: Controller> App<'_, C> {
             resize,
             grab,
             start,
-            start_size: (self.pl.width(), self.pl.height()),
+            start_size: self.full_size(kind),
         });
     }
 
@@ -480,10 +539,8 @@ impl<C: Controller> App<'_, C> {
         if drag.resize {
             let s = self.scale();
             let (w, h) = drag.start_size;
-            let before = (self.pl.width_steps, self.pl.height_steps);
-            self.pl.resize_to(w + dx / s, h + dy / s);
-            if before != (self.pl.width_steps, self.pl.height_steps) {
-                self.resize_window(Kind::Playlist);
+            if self.resize_pane(kind, w + dx / s, h + dy / s) {
+                self.resize_window(kind);
             }
             return;
         }
@@ -523,15 +580,30 @@ impl<C: Controller> App<'_, C> {
         }
     }
 
-    fn options_menu(&self) -> Vec<MenuItem> {
+    /// "Equalizer", "Playlist editor" and, when there is something to browse, "Browser".
+    fn window_items(&self) -> Vec<MenuItem> {
         let open = |k: Kind| self.open[k as usize];
-        vec![
+        let mut items = vec![
             MenuItem::checked("Equalizer", Action::ToggleEqualizer, open(Kind::Equalizer)),
             MenuItem::checked(
                 "Playlist editor",
                 Action::TogglePlaylist,
                 open(Kind::Playlist),
             ),
+        ];
+        if self.can_browse() {
+            items.push(MenuItem::checked(
+                "Browser",
+                Action::ToggleBrowser,
+                open(Kind::Browser),
+            ));
+        }
+        items
+    }
+
+    fn options_menu(&self) -> Vec<MenuItem> {
+        let mut items = self.window_items();
+        items.extend([
             MenuItem::Separator,
             MenuItem::checked(
                 "Double size",
@@ -554,13 +626,13 @@ impl<C: Controller> App<'_, C> {
             MenuItem::new("Preferences...", Action::ShowPreferences),
             MenuItem::Separator,
             MenuItem::new("Exit", Action::Close),
-        ]
+        ]);
+        items
     }
 
     /// The right-click menu of every window.
     fn context_menu(&self) -> Vec<MenuItem> {
-        let open = |k: Kind| self.open[k as usize];
-        vec![
+        let mut items = vec![
             MenuItem::new("Play file...", Action::Eject),
             MenuItem::new(
                 "Play internet stream...",
@@ -573,12 +645,9 @@ impl<C: Controller> App<'_, C> {
             MenuItem::new("Stop", Action::Stop),
             MenuItem::new("Next", Action::Next),
             MenuItem::Separator,
-            MenuItem::checked("Equalizer", Action::ToggleEqualizer, open(Kind::Equalizer)),
-            MenuItem::checked(
-                "Playlist editor",
-                Action::TogglePlaylist,
-                open(Kind::Playlist),
-            ),
+        ];
+        items.extend(self.window_items());
+        items.extend([
             MenuItem::new("Skins >", Action::OpenMenu(MenuKind::Skins)),
             MenuItem::new("Visualizer >", Action::OpenMenu(MenuKind::Visualizer)),
             MenuItem::new("Options >", Action::OpenMenu(MenuKind::Options)),
@@ -586,7 +655,32 @@ impl<C: Controller> App<'_, C> {
             MenuItem::Separator,
             MenuItem::new("About ampli...", Action::About),
             MenuItem::new("Exit", Action::Close),
-        ]
+        ]);
+        items
+    }
+
+    /// The right-click menu of browser results.
+    fn browser_items_menu(&self) -> Vec<MenuItem> {
+        let selection = self.browser.selection(&self.view);
+        let Some(&first) = selection.first() else {
+            return Vec::new();
+        };
+        let browser = &self.view.browser;
+        let mut items = Vec::new();
+        if selection.len() == 1 && browser.rows.get(first).is_some_and(|r| r.folder) {
+            items.push(MenuItem::new("Open", Action::BrowserOpen(first)));
+        }
+        items.extend([
+            MenuItem::new("Play", Action::BrowserPlay(selection.clone())),
+            MenuItem::new("Add to playlist", Action::BrowserAdd(selection)),
+        ]);
+        if browser.can_go_back {
+            items.extend([
+                MenuItem::Separator,
+                MenuItem::new("Back", Action::BrowserBack),
+            ]);
+        }
+        items
     }
 
     fn visualizer_menu(&self) -> Vec<MenuItem> {
@@ -701,6 +795,7 @@ impl<C: Controller> App<'_, C> {
             MenuKind::Visualizer => self.visualizer_menu(),
             MenuKind::Skins => self.skins_menu(),
             MenuKind::PlaylistItems => self.playlist_items_menu(),
+            MenuKind::BrowserItems => self.browser_items_menu(),
             other => self.controller.menu(other),
         };
         if items.is_empty() {
@@ -815,6 +910,14 @@ impl<C: Controller> App<'_, C> {
                 let open = !self.open[Kind::Playlist as usize];
                 self.set_open(Kind::Playlist, open);
             }
+            Action::ToggleBrowser => {
+                let open = !self.open[Kind::Browser as usize] && self.can_browse();
+                self.browser_wanted = false;
+                self.set_open(Kind::Browser, open);
+                if open {
+                    self.controller.browser_shown();
+                }
+            }
             Action::DragWindow => self.start_drag(source, false),
             Action::ResizeWindow => self.start_drag(source, true),
             Action::OpenMenu(kind) => self.open_menu(MenuRequest(kind, source), at, event_loop),
@@ -921,7 +1024,8 @@ impl<C: Controller> App<'_, C> {
         let alt = self.modifiers.alt_key();
         let shift = self.modifiers.shift_key();
         // Text for a text field.
-        if focused == Kind::Prompt
+        let takes_text = self.pane(focused).takes_text();
+        if takes_text
             && !ctrl
             && !alt
             && let Some(text) = event
@@ -931,7 +1035,7 @@ impl<C: Controller> App<'_, C> {
         {
             return self.pane_mut(focused).text(text);
         }
-        if focused == Kind::Prompt
+        if takes_text
             && ctrl
             && matches!(key, WinitKey::Character(c) if c.eq_ignore_ascii_case("v"))
         {
@@ -976,6 +1080,7 @@ impl<C: Controller> App<'_, C> {
                 ("r", false, false) => Action::ToggleRepeat,
                 ("g", false, true) => Action::ToggleEqualizer,
                 ("e", false, true) => Action::TogglePlaylist,
+                ("b", false, true) if self.can_browse() => Action::ToggleBrowser,
                 ("d", true, false) => Action::ToggleDoubleSize,
                 ("l", true, false) => Action::OpenUrlPrompt { play: true },
                 ("p", true, false) => Action::ShowPreferences,
@@ -1147,23 +1252,31 @@ impl<C: Controller> App<'_, C> {
             .host(Kind::Main)
             .and_then(Host::position)
             .unwrap_or(PhysicalPosition::new(100, 100));
-        let main_h = self.physical_size(Kind::Main).height as i32;
+        let main_size = self.physical_size(Kind::Main);
+        let (main_w, main_h) = (main_size.width as i32, main_size.height as i32);
         let eq_h = self.physical_size(Kind::Equalizer).height as i32;
-        for (kind, saved, default_y, title) in [
+        for (kind, saved, default, title) in [
             (
                 Kind::Equalizer,
                 self.layout.equalizer_position,
-                main_pos.y + main_h,
+                (main_pos.x, main_pos.y + main_h),
                 "ampli equalizer",
             ),
             (
                 Kind::Playlist,
                 self.layout.playlist_position,
-                main_pos.y + main_h + eq_h,
+                (main_pos.x, main_pos.y + main_h + eq_h),
                 "ampli playlist",
             ),
+            // Right of the main window.
+            (
+                Kind::Browser,
+                self.layout.browser_position,
+                (main_pos.x + main_w, main_pos.y),
+                "ampli browser",
+            ),
         ] {
-            let (x, y) = saved.unwrap_or((main_pos.x, default_y));
+            let (x, y) = saved.unwrap_or(default);
             let attributes = self
                 .child_attributes(Kind::Main)
                 .with_title(title)
@@ -1177,22 +1290,27 @@ impl<C: Controller> App<'_, C> {
 
     fn save_layout(&mut self) {
         let position = |k: Kind| self.host(k).and_then(Host::position).map(|p| (p.x, p.y));
-        let (main, eq, pl) = (
+        let (main, eq, pl, browser) = (
             position(Kind::Main),
             position(Kind::Equalizer),
             position(Kind::Playlist),
+            position(Kind::Browser),
         );
         let layout = &mut *self.layout;
         layout.main_position = main.or(layout.main_position);
         layout.equalizer_position = eq.or(layout.equalizer_position);
         layout.playlist_position = pl.or(layout.playlist_position);
+        layout.browser_position = browser.or(layout.browser_position);
         layout.equalizer_open = self.open[Kind::Equalizer as usize];
         layout.playlist_open = self.open[Kind::Playlist as usize];
+        layout.browser_open = self.open[Kind::Browser as usize] || self.browser_wanted;
         layout.main_shade = self.main.shade;
         layout.equalizer_shade = self.eq.shade;
         layout.playlist_shade = self.pl.shade;
+        layout.browser_shade = self.browser.shade;
         layout.double_size = self.main.double_size;
         layout.playlist_size = (self.pl.width_steps, self.pl.height_steps);
+        layout.browser_size = (self.browser.width_steps, self.browser.height_steps);
     }
 }
 
@@ -1210,6 +1328,14 @@ impl<C: Controller> ApplicationHandler for App<'_, C> {
             return;
         }
         self.view = self.controller.view();
+        if self.browser_wanted && self.can_browse() {
+            self.browser_wanted = false;
+            self.open[Kind::Browser as usize] = true;
+            if let Some(h) = self.host(Kind::Browser) {
+                h.window.set_visible(true);
+            }
+            self.controller.browser_shown();
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

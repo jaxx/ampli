@@ -55,6 +55,9 @@ pub struct Preferences {
     /// Play/pause/next from the keyboard's media keys and the system's media overlay, also
     /// while another application has the focus.
     pub system_media_controls: bool,
+    /// Online services (station directories, podcast search, lyrics lookups). Off is
+    /// "offline mode": nothing is fetched except streams the user plays.
+    pub online_services: bool,
     pub vis: VisSettings,
 }
 
@@ -67,6 +70,7 @@ impl Default for Preferences {
             always_on_top: false,
             snap_windows: true,
             system_media_controls: true,
+            online_services: true,
             vis: VisSettings::default(),
         }
     }
@@ -98,6 +102,38 @@ pub struct View {
     /// The system media controls are active, so media keys reach the application through
     /// them: the windows ignore media keys of their own.
     pub media_keys_handled: bool,
+    pub browser: BrowserView,
+}
+
+/// One line of the browser's result list.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BrowserRow {
+    pub title: String,
+    /// Shown dimmed on the right, e.g. "128k MP3 - Germany".
+    pub detail: String,
+    /// Opening the row lists what it contains (a podcast, an Archive item) rather than
+    /// playing it.
+    pub folder: bool,
+}
+
+/// What the browser window shows. Rows are addressed by their index; `revision` changes
+/// whenever the list is replaced, so the window can reset its selection and scrolling.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BrowserView {
+    /// Names of the sources, one tab each. Empty when there is nothing to browse.
+    pub sources: Rc<[String]>,
+    pub source: usize,
+    /// What the list shows, e.g. "Top stations" or "Search: jazz".
+    pub heading: String,
+    pub rows: Rc<[BrowserRow]>,
+    pub revision: u64,
+    /// A request is running.
+    pub busy: bool,
+    /// The last result or error, for the status line.
+    pub status: String,
+    /// Shown in the empty search field, e.g. "Station name or genre".
+    pub hint: String,
+    pub can_go_back: bool,
 }
 
 /// Popup menus. Their items come from [`crate::Controller::menu`].
@@ -116,6 +152,8 @@ pub enum MenuKind {
     PlaylistItems,
     /// Skins found in the skins folder.
     Skins,
+    /// Right click on browser results.
+    BrowserItems,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +230,20 @@ pub enum Action {
     },
     About,
 
+    // Browser (rows are indices into `BrowserView::rows`).
+    /// Show another source's tab.
+    BrowserSource(usize),
+    /// Search the current source; an empty query shows its start page.
+    BrowserSearch(String),
+    /// Open a folder row, or play a playable one.
+    BrowserOpen(usize),
+    /// Add rows to the playlist and play the first.
+    BrowserPlay(Vec<usize>),
+    /// Append rows to the playlist.
+    BrowserAdd(Vec<usize>),
+    /// Back to the list before the last opened folder.
+    BrowserBack,
+
     // Handled by the windowing layer itself:
     Close,
     Minimize,
@@ -200,6 +252,7 @@ pub enum Action {
     ToggleDoubleSize,
     ToggleEqualizer,
     TogglePlaylist,
+    ToggleBrowser,
     /// Start moving the window the action came from (with docking).
     DragWindow,
     /// Start resizing the window the action came from.
@@ -271,6 +324,11 @@ pub trait Pane {
     /// A key the window may handle; `None` lets the global shortcuts have it.
     fn key(&mut self, _key: Key, _shift: bool, _view: &View) -> Option<Option<Action>> {
         None
+    }
+    /// Whether typed characters go to the window (it has a text field) instead of the
+    /// keyboard shortcuts.
+    fn takes_text(&self) -> bool {
+        false
     }
     /// Typed text (dialogs with a text field).
     fn text(&mut self, _text: &str) -> Option<Action> {

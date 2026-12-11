@@ -1,0 +1,21 @@
+[package]
+name = "ampli-net"
+description = "HTTP client, response cache and background jobs for ampli's online services."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+crossbeam-channel = "0.5.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = "1.0.230"
+serde_json = "1"
+thiserror = "2.0.21"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[dev-dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+
+[lints]
+workspace = true

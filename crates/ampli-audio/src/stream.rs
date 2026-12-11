@@ -10,7 +10,6 @@ use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use symphonia::core::formats::probe::Hint;
@@ -191,27 +190,9 @@ struct Connection {
     bitrate_kbps: Option<u32>,
 }
 
-/// ring is used rather than rustls' preferred aws-lc-rs, which needs extra build tools (CMake,
-/// NASM) on some platforms. ring lacks only the post-quantum key exchange, which radio streams
-/// don't need, hence the allowed deprecation.
-#[allow(deprecated)]
-fn agent() -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .build();
-    ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(15)))
-        .user_agent(concat!("ampli/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .new_agent()
-}
-
 fn connect(url: &str, depth: usize) -> Result<Connection, AudioError> {
     let network = |e: ureq::Error| AudioError::Network(e.to_string());
-    let response = agent()
+    let response = ampli_net::agent()
         .get(url)
         .header("Icy-MetaData", "1")
         .call()
@@ -534,12 +515,12 @@ mod tests {
             .collect();
         let url = serve_once(wav(8000, &samples));
         let mut stream = Stream::open(&url);
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let (mut info, mut frames, mut titles) = (None, 0, Vec::new());
         loop {
             assert!(std::time::Instant::now() < deadline, "timed out");
             match stream.poll() {
-                None => thread::sleep(Duration::from_millis(5)),
+                None => thread::sleep(std::time::Duration::from_millis(5)),
                 Some(StreamMessage::Started(i)) => info = Some(i),
                 Some(StreamMessage::Chunk(spec, s)) => frames += s.len() / spec.channels,
                 Some(StreamMessage::Title(t)) => titles.push(t),

@@ -85,6 +85,10 @@ video, device sync, and the Winamp 3/5 plugin ABI.
 | Config | `serde` + `toml` | MIT/Apache |
 | Plugins (later) | `libloading`, `abi_stable` | MIT/Apache |
 | Installers | `cargo-packager` (build tool only); `winresource` for the exe icon | MIT/Apache |
+| JSON for web APIs (phase 7) | `serde_json` | MIT/Apache |
+| Podcast feeds (phase 7) | `feed-rs` | MIT |
+| Discord Rich Presence (phase 7) | `discord-rich-presence` | MIT |
+| Casting discovery/control (phase 7) | `mdns-sd`, `rust_cast`, `rupnp` | MIT/Apache, MIT, MIT |
 | MilkDrop-style visuals (optional) | `projectm` bindings | **LGPL-2.1**, dynamic link only |
 
 Note: `symphonia` is MPL-2.0. That's fine for an MIT/Apache app, since MPL is file-level copyleft, but any
@@ -210,6 +214,100 @@ Key design rules:
       Gatekeeper warn on first launch (README explains the workaround)
 - [ ] Intel Mac build (only Apple silicon is built now); Linux on ARM
 
+### Phase 7: Beyond classic (planned 2026-12-11)
+Features the classic player never had. Every source below uses an open, documented API, and all audio goes
+through ampli's own pipeline, so EQ, visualizer, crossfade and ReplayGain keep working. These are built in, not
+plugins; they can move behind the phase 5 plugin API later if that turns out useful.
+
+**Decided against:** YouTube/YouTube Music, Spotify and Apple Music. Their audio is locked to their own apps (DRM,
+or extraction that breaks the terms of service), so support would be unofficial, fragile and a legal risk.
+
+#### 7.0 Groundwork
+- [x] New crate `ampli-net`: the shared `ureq` agent (also used by the stream player now), `ampli/<version>`
+      User-Agent, timeouts, JSON (`serde_json`), URL encoding, and a response cache in the config folder's `cache`
+      folder (per-request max age; a stale answer stands in when the server is down; entries older than 30 days
+      are pruned at start). `Jobs` runs requests on background threads; the UI polls results once per frame
+- [x] Richer playlist entries in `ampli-core`: `Track` has artist, album and an `Origin` (Radio Browser station,
+      podcast feed + episode, Archive item). Kept in `playlist.m3u8` through `#EXTART`, `#EXTALB` and ampli's own
+      `#AMPLI-ORIGIN` lines (other players skip them; `#EXTINF` still reads "Artist - Title"). Titles from a service
+      are not overwritten by file tags
+- [x] **Browser window** (`ampli-ui/src/browser_window.rs`, model in `app/src/browser.rs`): dockable and resizable
+      (playlist steps), shade mode, drawn in the dialogs' style. Tabs per source, search field (Enter searches, an
+      empty search shows the start page), result list with folders (open them, Back/Backspace returns), Play and
+      Add buttons, right-click menu, keyboard navigation. Alt+B and a "Browser" menu entry. A source implements the
+      `Source` trait (start page, search, open folder); start pages load only when the window is first shown.
+      **No sources yet:** the window, its menu entry and Alt+B stay hidden until 7.1 adds the first one
+- [x] "Online services" switch in preferences (offline mode): every request fails at once with a clear
+      message. Streams the user plays are not affected
+
+#### 7.1 Radio Browser
+- [ ] Search the open [radio-browser.info](https://www.radio-browser.info) directory by name, tag (genre), country
+      and language; lists of top-voted / most-played / recently changed stations
+- [ ] Pick an API server from the published server list at start, fall back to another on errors
+- [ ] Show codec, bitrate, country and tags per station; play with the existing stream player
+- [ ] Report a "click" when a station is played (the directory's documented etiquette); vote from the context menu
+- [ ] Favorite stations, kept between runs
+
+**StreamURL.link** ([streamurl.link](https://streamurl.link), suggested 2026-12-11) is another good directory of
+station stream URLs, but it is **on hold as a browser source**. Checked on 2026-12-11:
+- it has no public API: `/api` answers 403, and its `robots.txt` disallows `/api/` and the helper endpoints for
+  all clients;
+- it publishes no terms of use or data license, and names no operator to ask;
+- reading its HTML pages instead would be fragile and against the site's stated wishes.
+
+Until the operator offers an API or gives permission, it works as a website to find addresses: copy a stream URL
+there and the "Add URL" box (Ctrl+L) offers it from the clipboard. If that changes, it becomes a second tab next
+to Radio Browser (the `Source` trait from 7.0 makes that a small addition).
+
+#### 7.2 Synced lyrics and lyrics window
+- [ ] Lyrics lookup order: a `.lrc` file next to the audio file → embedded tags (synced `SYLT`, unsynced
+      `USLT`/`LYRICS`) → [LRCLIB](https://lrclib.net) (open, no API key; match on title, artist, album, duration)
+- [ ] LRC parser: `[mm:ss.xx]` timestamps, several timestamps per line, `[offset:]`; unsynced text as a fallback
+- [ ] Fetched lyrics are cached locally (config folder) and never redistributed
+- [ ] **Lyrics window**: a skinned, dockable window (same style as the playlist window), current line highlighted
+      and kept centered, smooth scrolling, click a line to seek there, resizable, shade mode showing just the
+      current line, Alt+Y to toggle
+- [ ] Offset adjustment (± 0.1 s) per track, remembered; "no lyrics found" and "search again" in its menu
+- [ ] Optional: the current lyric line in the main window's scrolling title
+- [ ] Streams: best-effort unsynced lyrics from the ICY title (song start time is unknown)
+
+#### 7.3 Podcasts
+- [ ] Subscribe by feed URL; OPML import/export
+- [ ] Optional search through the Podcast Index API (free, needs a project API key; feature hidden without one)
+- [ ] RSS/Atom parsing (`feed-rs`): episodes with title, date, duration, description; refresh feeds on start and
+      on demand
+- [ ] Remember the position in each episode and resume there; mark played/unplayed; "new episodes" view
+- [ ] Optional download for offline listening, with a per-feed "keep the last N" rule
+- [ ] Episodes play through the normal player; crossfade is skipped for podcast episodes
+
+#### 7.4 Internet Archive
+- [ ] Search audio items through the Archive's advanced-search API; collections as starting points (the Live Music
+      Archive `etree`, `audio`, `netlabels`); sort by downloads/date
+- [ ] Open an item through the metadata API: list its tracks, pick the best audio file per track
+      (FLAC → Ogg → VBR MP3), add the whole item as a playlist with track titles from the metadata
+- [ ] Show the item's license/rights field in the info dialog
+- [ ] Polite use: User-Agent, paging, no bulk crawling
+
+#### 7.5 Discord status
+- [ ] Rich Presence over Discord's local IPC (`discord-rich-presence`): title, artist, elapsed/remaining time,
+      paused state; an ampli application ID registered for the project
+- [ ] **Off by default** (it publishes what you listen to); a switch in preferences; clear the status when
+      playback stops or ampli exits; does nothing when Discord isn't running
+
+#### 7.6 Casting
+- [ ] Find devices on the local network: Chromecast via mDNS (`mdns-sd`), DLNA/UPnP renderers via SSDP (`rupnp`)
+- [ ] A small local HTTP server in ampli streams **the processed output** (after EQ, ReplayGain, crossfade) as FLAC
+      or WAV, so casting sounds the same as local playback. Gapless across tracks because it is one continuous stream
+- [ ] Chromecast control through the Cast protocol (`rust_cast`); DLNA through UPnP AVTransport
+      (`SetAVTransportURI`, play/pause/stop, volume)
+- [ ] "Cast to…" device menu in the main menu; ampli's transport buttons, volume and seek drive the device
+- [ ] The visualizer and lyrics are delayed by the measured device latency so they stay in sync with what is heard
+- [ ] Fall back to local output when the device disconnects
+- [ ] Open question: AirPlay (no maintained open Rust implementation yet)
+
+**Suggested order:** 7.0 → 7.1 (quick win, reuses the stream player) → 7.2 → 7.5 (small) → 7.3 → 7.4 → 7.6
+(the largest, needs real devices to test).
+
 ---
 
 ## 6. Risks
@@ -221,3 +319,7 @@ Key design rules:
 | Skin rendering edge cases (thousands of quirky skins) | Corpus-based snapshot tests (render → PNG → compare) |
 | Audio glitches | RT-safe callback, generous ring buffer, xruns logged in debug builds |
 | Cross-platform shaped windows (`region.txt`) | Start rectangular; add per-OS transparency later |
+| Online services change or go away (Radio Browser, LRCLIB, Archive, Podcast Index) | Each behind its own module; failures show a message and never stop playback; offline mode |
+| Lyrics are copyrighted text | Fetch on demand and cache locally only; never bundle or redistribute lyrics |
+| Privacy (Discord status, network lookups) | Discord status off by default; one switch turns off all network features |
+| Casting latency and device quirks | Measure latency per device; test with real Chromecast and DLNA devices before release |

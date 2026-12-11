@@ -7,8 +7,8 @@ use std::time::Duration;
 use ampli_core::{Location, Playlist, Track};
 use ampli_skin::{Bitmap, Rect, Skin};
 use ampli_ui::{
-    Action, EqWindow, MainWindow, Menu, MenuItem, Pane, PlaylistWindow, Pointer, PrefsWindow,
-    PromptWindow, Transport, View, playlist_window,
+    Action, BrowserWindow, EqWindow, Key, MainWindow, Menu, MenuItem, Pane, PlaylistWindow,
+    Pointer, PrefsWindow, PromptWindow, Transport, View, playlist_window,
 };
 use ampli_vis::{Analyzer, VisMode, VisSettings};
 
@@ -202,5 +202,40 @@ fn render_snapshots() {
     println!(
         "{}",
         save("preferences", &render(&prefs, &skin, &view), 2).display()
+    );
+}
+
+#[test]
+fn render_browser_snapshots() {
+    let skin = Skin::builtin();
+    let mut view = view();
+    view.browser = ampli_ui::browser_window::sample_view(20);
+    view.browser.can_go_back = true;
+    let mut browser = BrowserWindow::new();
+    browser.set_focused(true);
+    browser.width_steps = 1;
+    browser.height_steps = 2;
+    Pane::text(&mut browser, "jazz");
+    // Select three rows with the keyboard.
+    browser.key(Key::Down, false, &view);
+    browser.key(Key::Down, true, &view);
+    browser.key(Key::Down, true, &view);
+    println!(
+        "{}",
+        save("browser", &render(&browser, &skin, &view), 2).display()
+    );
+    let mut empty = view.clone();
+    empty.browser = ampli_ui::browser_window::sample_view(0);
+    empty.browser.busy = true;
+    empty.browser.status = "Searching...".into();
+    let fresh = BrowserWindow::new();
+    println!(
+        "{}",
+        save("browser-busy", &render(&fresh, &skin, &empty), 2).display()
+    );
+    browser.shade = true;
+    println!(
+        "{}",
+        save("browser-shade", &render(&browser, &skin, &view), 3).display()
     );
 }

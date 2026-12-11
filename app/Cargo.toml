@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 ampli-core.workspace = true
+ampli-net.workspace = true
 ampli-audio.workspace = true
 ampli-skin.workspace = true
 ampli-ui.workspace = true
