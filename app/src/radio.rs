@@ -150,10 +150,41 @@ impl Station {
     }
 }
 
+/// The stations as browser lines, in the given order. The directory has many stations
+/// listed more than once under different ids; only the first of each is kept (the lists
+/// come best first). Two entries are the same station if they play the same address
+/// (http or https), or have the same name in the same country.
 fn stations_listing(heading: impl Into<String>, stations: &[Station]) -> Listing {
+    let mut seen = std::collections::HashSet::new();
+    let items = stations
+        .iter()
+        .filter_map(|station| Some((station, station.item()?)))
+        .filter(|(station, item)| {
+            let address = station_track(item).and_then(|t| match &t.location {
+                Location::Url(url) => Some(url.split_once("://").map_or(url.as_str(), |(_, a)| a)),
+                Location::File(_) => None,
+            });
+            let address = address
+                .unwrap_or_default()
+                .trim_end_matches('/')
+                .to_lowercase();
+            let name = item
+                .title
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            let country = station.countrycode.trim().to_uppercase();
+            // A copy matches either key; both are recorded either way.
+            let new_address = seen.insert(format!("url {address}"));
+            let new_name = seen.insert(format!("name {country} {name}"));
+            new_address && new_name
+        })
+        .map(|(_, item)| item)
+        .collect();
     Listing {
         heading: heading.into(),
-        items: stations.iter().filter_map(Station::item).collect(),
+        items,
     }
 }
 
@@ -645,6 +676,30 @@ mod tests {
             panic!("playable");
         };
         assert_eq!(t[0].location, Location::Url("http://x/c".into()));
+    }
+
+    #[test]
+    fn copies_of_a_station_are_listed_once() {
+        let stations: Vec<Station> = serde_json::from_str(
+            r#"[
+            {"stationuuid":"1","name":"Sky Plus","url":"https://a/SKYPLUS","countrycode":"EE","votes":983},
+            {"stationuuid":"2","name":"Sky Plus","url":"https://b/SKYPLUS","countrycode":"EE","votes":145},
+            {"stationuuid":"3","name":"Vikerraadio","url":"http://e/viker.mp3","countrycode":"EE"},
+            {"stationuuid":"4","name":"VIKERRAADIO ","url":"http://e/korge.mp3","countrycode":"EE"},
+            {"stationuuid":"5","name":"Viker (Opus)","url":"https://e/viker.mp3/","countrycode":"EE"},
+            {"stationuuid":"6","name":"Sky Plus","url":"https://c/sky","countrycode":"LV"}
+        ]"#,
+        )
+        .unwrap();
+        let listing = stations_listing("Test", &stations);
+        let ids: Vec<&str> = listing
+            .items
+            .iter()
+            .map(|i| station_of(station_track(i).unwrap()).unwrap())
+            .collect();
+        // Same name and country, or the same address: the first is kept. Another
+        // country's station of the same name stays.
+        assert_eq!(ids, ["1", "3", "6"]);
     }
 
     #[test]
