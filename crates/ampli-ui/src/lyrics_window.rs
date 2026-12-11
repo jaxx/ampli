@@ -529,18 +529,25 @@ impl Pane for LyricsWindow {
         match pressed {
             Part::Close => Some(Action::ToggleLyrics),
             Part::Shade => Some(Action::ToggleShade),
-            Part::Earlier => Some(Action::LyricsOffset(-100)),
-            Part::Later => Some(Action::LyricsOffset(100)),
-            // A click on a synced line plays from there.
+            // Shift-click: whole seconds.
+            Part::Earlier => Some(Action::LyricsOffset(if p.shift { -1000 } else { -100 })),
+            Part::Later => Some(Action::LyricsOffset(if p.shift { 1000 } else { 100 })),
+            // A click on a synced line plays from there. A stream can't seek: there it means
+            // "this line is being sung now", and moves the lyrics to match.
             Part::Text => {
                 let rows = self.rows(&view.lyrics);
                 let row = self.row_at(p.y, view, &rows)?;
                 let time = view.lyrics.lines.get(rows[row].line)?.time?;
-                let duration = view.duration.filter(|d| !d.is_zero())?;
                 self.manual = None;
-                Some(Action::Seek(
-                    (time.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0),
-                ))
+                match view.duration.filter(|d| !d.is_zero()) {
+                    Some(duration) => Some(Action::Seek(
+                        (time.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0),
+                    )),
+                    None => {
+                        let delta = view.position.as_millis() as i64 - time.as_millis() as i64;
+                        Some(Action::LyricsOffset(delta.clamp(-60_000, 60_000) as i32))
+                    }
+                }
             }
             _ => None,
         }
@@ -701,6 +708,31 @@ mod tests {
             39.0 - half,
             "plain text stays where it was put"
         );
+    }
+
+    #[test]
+    fn on_a_stream_clicking_the_heard_line_syncs_it() {
+        let mut w = LyricsWindow::new();
+        let mut v = view(16.0);
+        v.duration = None;
+        let rows = w.rows(&v.lyrics);
+        let center = w.center(&v, &rows);
+        // Line 4 starts at 21 s; it is heard now, at 16 s: 5 s earlier.
+        let row = rows.iter().position(|r| r.line == 4).unwrap();
+        let y = w.row_y(row as f32, center) + 2;
+        w.pointer_down(Pointer::at(100, y), &v);
+        assert_eq!(
+            w.pointer_up(Pointer::at(100, y), &v),
+            Some(Action::LyricsOffset(-5_000))
+        );
+        // Shift-click on the buttons moves a whole second.
+        let later = w.later_rect();
+        let shifted = Pointer {
+            shift: true,
+            ..Pointer::at(later.x + 2, later.y + 2)
+        };
+        w.pointer_down(shifted, &v);
+        assert_eq!(w.pointer_up(shifted, &v), Some(Action::LyricsOffset(1000)));
     }
 
     #[test]

@@ -22,7 +22,7 @@ A music player written in Rust that loads classic `.wsz` skins.
   favorites. Preferences has an "Online services" switch that turns all lookups off.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
   [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
-  there, and nudge the timing with -/+ if it runs early or late.
+  there (on the radio: click the line you hear to sync it), and nudge the timing with -/+.
 - Spectrum analyzer and oscilloscope, crossfade, ReplayGain, EQ presets (imports classic
   `.eqf` files), and system media keys.
 - A line-based terminal mode: `ampli --cli music/`.

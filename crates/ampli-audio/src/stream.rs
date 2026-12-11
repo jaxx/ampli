@@ -481,7 +481,8 @@ mod tests {
         out
     }
 
-    /// Serves one ICY response on a local port: audio with a title block every 1000 bytes.
+    /// Serves one ICY response on a local port: audio with a metadata block every 16000 bytes
+    /// (as stations commonly do), the title in the third.
     fn serve_once(body: Vec<u8>) -> String {
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -492,11 +493,11 @@ mod tests {
             let n = socket.read(&mut request).unwrap();
             let request = String::from_utf8_lossy(&request[..n]).to_ascii_lowercase();
             assert!(request.contains("icy-metadata: 1"), "{request}");
-            let mut response = b"HTTP/1.0 200 OK\r\nContent-Type: audio/wav\r\nicy-name: Test FM\r\nicy-br: 128\r\nicy-metaint: 1000\r\n\r\n".to_vec();
-            for (i, chunk) in body.chunks(1000).enumerate() {
+            let mut response = b"HTTP/1.0 200 OK\r\nContent-Type: audio/wav\r\nicy-name: Test FM\r\nicy-br: 128\r\nicy-metaint: 16000\r\n\r\n".to_vec();
+            for (i, chunk) in body.chunks(16000).enumerate() {
                 response.extend_from_slice(chunk);
-                if chunk.len() == 1000 {
-                    if i == 1 {
+                if chunk.len() == 16000 {
+                    if i == 2 {
                         response.extend(icy_block("StreamTitle='Live - Now';"));
                     } else {
                         response.push(0);
@@ -510,20 +511,24 @@ mod tests {
 
     #[test]
     fn a_local_icy_stream_plays_to_the_end() {
-        let samples: Vec<i16> = (0..8000)
+        let samples: Vec<i16> = (0..32000)
             .map(|i| ((i % 100) * 300 - 15000) as i16)
             .collect();
         let url = serve_once(wav(8000, &samples));
         let mut stream = Stream::open(&url);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let (mut info, mut frames, mut titles) = (None, 0, Vec::new());
+        let mut frames_before_title = None;
         loop {
             assert!(std::time::Instant::now() < deadline, "timed out");
             match stream.poll() {
                 None => thread::sleep(std::time::Duration::from_millis(5)),
                 Some(StreamMessage::Started(i)) => info = Some(i),
                 Some(StreamMessage::Chunk(spec, s)) => frames += s.len() / spec.channels,
-                Some(StreamMessage::Title(t)) => titles.push(t),
+                Some(StreamMessage::Title(t)) => {
+                    frames_before_title.get_or_insert(frames);
+                    titles.push(t);
+                }
                 Some(StreamMessage::End) => break,
                 Some(StreamMessage::Failed(e)) => panic!("stream failed: {e}"),
             }
@@ -532,8 +537,17 @@ mod tests {
         assert_eq!(info.title.as_deref(), Some("Test FM"));
         assert_eq!(info.bitrate_kbps, Some(128));
         assert_eq!((info.sample_rate, info.channels), (8000, 1));
-        assert_eq!(frames, 8000, "every sample, with the metadata removed");
+        assert_eq!(frames, 32000, "every sample, with the metadata removed");
         assert_eq!(titles, ["Live - Now"]);
+        // The title follows the 23978 frames before it (48000 bytes less the 44-byte header),
+        // early by at most the packet that spans the metadata block (1152 frames for WAV,
+        // 26 ms for MP3): the reader only reads past a block once the decoder has used up
+        // the audio before it. Synced lyrics of streams are timed by it.
+        let before = frames_before_title.unwrap();
+        assert!(
+            (23978 - 1300..=23978).contains(&before),
+            "title after {before} frames"
+        );
     }
 
     #[test]

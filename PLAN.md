@@ -288,7 +288,10 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [ ] Optional, not done: the current lyric line in the main window's scrolling title
 - [x] Streams: lyrics for the station's "Artist - Title" announcement. A song announced while listening is
       synced from the moment its title is heard; the song playing when tuning in (or when the window opens) is
-      shown unsynced. Offsets for streams are kept per station, since its delay is the same for every song
+      shown unsynced. Offsets for streams are kept per station, since its delay is the same for every song.
+      Stations announce songs a little early or late, so on a stream clicking the line being sung syncs the
+      lyrics to it (shift-click on -/+ moves a whole second). ampli's own title timing is exact to one
+      decoder packet (tested)
 - Also: the `User-Agent` now carries the homepage ("ampli/0.1.0 (https://github.com/jaxx/ampli)"), as LRCLIB asks
 
 #### 7.3 Podcasts

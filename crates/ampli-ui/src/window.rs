@@ -642,6 +642,8 @@ impl<C: Controller> App<'_, C> {
             items.extend([
                 MenuItem::new("Show lyrics earlier (-0.1 s)", Action::LyricsOffset(-100)),
                 MenuItem::new("Show lyrics later (+0.1 s)", Action::LyricsOffset(100)),
+                MenuItem::new("Show lyrics earlier (-1 s)", Action::LyricsOffset(-1000)),
+                MenuItem::new("Show lyrics later (+1 s)", Action::LyricsOffset(1000)),
             ]);
             if lyrics.offset_ms != 0 {
                 items.push(MenuItem::new("Reset offset", Action::LyricsResetOffset));

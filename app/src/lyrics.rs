@@ -266,9 +266,11 @@ impl LyricsFinder {
             (Some(found), Some(song)) => match found {
                 Lookup::Lyrics { lyrics, source } => match (song.stream, song.started) {
                     (false, _) => (shifted(lyrics, Duration::ZERO, offset_ms), source.clone()),
-                    (true, Some(start)) if lyrics.synced() => {
-                        (shifted(lyrics, start, offset_ms), source.clone())
-                    }
+                    // Stations announce songs a little early or late: say how to fix it.
+                    (true, Some(start)) if lyrics.synced() => (
+                        shifted(lyrics, start, offset_ms),
+                        format!("{source} - click the line you hear to sync"),
+                    ),
                     (true, Some(_)) => (shifted(lyrics, Duration::ZERO, 0), source.clone()),
                     (true, None) => (
                         shifted(&lyrics.unsynced(), Duration::ZERO, 0),
@@ -777,7 +779,10 @@ mod tests {
         let view = play(&mut finder, "B - Second", 200);
         assert_eq!(view.lines[0].time, Some(Duration::from_secs(201)));
         assert_eq!(view.lines[1].time, Some(Duration::from_secs(205)));
-        assert_eq!(view.status, "Lyrics: LRCLIB");
+        assert_eq!(
+            view.status,
+            "Lyrics: LRCLIB - click the line you hear to sync"
+        );
 
         // The offset belongs to the station, so it carries over to the next song.
         finder.adjust_offset(-500);
