@@ -24,7 +24,8 @@ A music player written in Rust that loads classic `.wsz` skins.
   feed address or Apple Podcasts link, subscribe from the podcast's right-click menu, and play
   episodes straight from the web, with seeking. Episodes resume where you left them; "New
   episodes" lists what you haven't heard. Right-click below the list to import or export your
-  subscriptions as OPML, the format other podcast apps use.
+  subscriptions as OPML, the format other podcast apps use. An episode's menu downloads it for
+  listening offline (deleted once heard to the end) and opens its web page for the show notes.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
   [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
   there (on the radio: click the line you hear to sync it), and nudge the timing with -/+.
@@ -71,8 +72,9 @@ Right-click any window for the rest.
 ### Settings
 
 Settings, the playlist, imported EQ presets, favorite stations, podcast subscriptions
-(`podcasts.opml`) and progress (`podcast-progress.txt`), lyrics offsets, the `skins` folder, a `cache` folder (answers from online
-services, cleared after 30 days) and a `lyrics` folder (lyrics found online) live in:
+(`podcasts.opml`), progress (`podcast-progress.txt`) and downloaded episodes (`podcasts`),
+lyrics offsets, the `skins` folder, a `cache` folder (answers from online services, cleared after
+30 days) and a `lyrics` folder (lyrics found online) live in:
 
 - Windows: `%APPDATA%\ampli`
 - macOS: `~/Library/Application Support/ampli`

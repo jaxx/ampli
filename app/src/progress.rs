@@ -143,6 +143,16 @@ impl Progress {
         }
     }
 
+    /// The episodes heard to the end: (feed, episode).
+    pub fn played(&self) -> Vec<(String, String)> {
+        self.lock()
+            .episodes
+            .iter()
+            .filter(|(_, s)| s.played)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// Marks an episode heard (or not): either way it starts from the beginning next time.
     pub fn set_played(&self, feed: &str, episode: &str, played: bool) {
         let state = EpisodeState {

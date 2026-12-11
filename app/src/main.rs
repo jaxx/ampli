@@ -9,6 +9,7 @@ mod browser;
 mod cli;
 mod console;
 mod discord;
+mod downloads;
 mod gui;
 mod lyrics;
 mod media;
@@ -27,6 +28,22 @@ use anyhow::{Context, Result, bail};
 
 use crate::session::Session;
 use crate::settings::{Settings, config_dir, write_atomically};
+
+/// Opens a folder or a web address with the system's own program. Callers pass only folders
+/// and http(s) addresses, never other kinds of file.
+pub fn open_externally(target: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(target.as_ref())
+        .spawn()
+        .map(drop)
+}
 
 fn usage() -> String {
     format!(

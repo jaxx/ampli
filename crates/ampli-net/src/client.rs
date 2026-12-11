@@ -143,6 +143,21 @@ impl Client {
         }
     }
 
+    /// Copies the body of `url`, of any size, into `out` (e.g. a podcast episode to keep).
+    /// Not cached. Returns the number of bytes copied.
+    pub fn download_to(&self, url: &str, out: &mut impl std::io::Write) -> Result<u64, NetError> {
+        if !self.is_online() {
+            return Err(NetError::Offline);
+        }
+        let response = self.agent.get(url).call().map_err(error)?;
+        let mut body = response
+            .into_body()
+            .into_with_config()
+            .limit(u64::MAX)
+            .reader();
+        std::io::copy(&mut body, out).map_err(|e| NetError::Network(e.to_string()))
+    }
+
     fn fetch(&self, url: &str) -> Result<String, NetError> {
         let mut response = self.agent.get(url).call().map_err(error)?;
         response

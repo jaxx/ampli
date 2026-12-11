@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ampli_audio::{Event, PlayState, Player, QueuedTrack, SUPPORTED_EXTENSIONS, Status};
 
+use crate::downloads::Downloads;
 use crate::progress::Progress;
 use ampli_core::{
     Advance, EntryId, Location, Playlist, PlaylistFormat, RepeatMode, Track, decode_text,
@@ -52,6 +53,8 @@ pub struct Session {
     revision: u64,
     /// Where podcast episodes were left: they start there.
     progress: Option<Progress>,
+    /// Podcast episodes kept on disk, played in place of their web address.
+    downloads: Option<Downloads>,
 }
 
 impl Session {
@@ -66,6 +69,7 @@ impl Session {
             kbps: None,
             revision: 0,
             progress: None,
+            downloads: None,
         };
         session.player.set_volume(session.volume);
         session
@@ -100,11 +104,19 @@ impl Session {
         self.progress = Some(progress);
     }
 
+    pub fn set_downloads(&mut self, downloads: Downloads) {
+        self.downloads = Some(downloads);
+    }
+
     fn queued(&self, id: EntryId) -> Option<QueuedTrack> {
         let track = &self.playlist.get(id)?.track;
         Some(QueuedTrack {
             id,
-            location: track.location.clone(),
+            location: self
+                .downloads
+                .as_ref()
+                .and_then(|d| d.local(track))
+                .map_or_else(|| track.location.clone(), Location::File),
             start: self
                 .progress
                 .as_ref()

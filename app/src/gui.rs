@@ -19,6 +19,7 @@ use ampli_vis::{Analyzer, VisFrame};
 
 use crate::browser::{Browser, Outcome, Source};
 use crate::discord::{Activity, DiscordStatus};
+use crate::downloads::Downloads;
 use crate::lyrics::LyricsFinder;
 use crate::media::{MediaCommand, MediaKeys, MediaState};
 use crate::podcasts::Podcasts;
@@ -95,10 +96,17 @@ impl Gui {
         let client = online_client(config_dir);
         let progress = Progress::load(config_dir.map(|d| d.join("podcast-progress.txt")));
         session.set_progress(progress.clone());
-        let podcasts = Arc::new(Podcasts::new(
-            config_dir.map(|d| d.join("podcasts.opml")),
-            progress.clone(),
-        ));
+        // Downloaded episodes; those heard to the end go now, while none is playing.
+        let downloads = Downloads::new(config_dir.map(|d| d.join("podcasts")));
+        downloads.prune(&progress);
+        session.set_downloads(downloads.clone());
+        let podcasts = Arc::new(
+            Podcasts::new(
+                config_dir.map(|d| d.join("podcasts.opml")),
+                progress.clone(),
+            )
+            .with_downloads(downloads),
+        );
         let mut gui = Gui {
             session,
             eq_auto,
@@ -227,14 +235,7 @@ impl Gui {
             self.show_message(format!("cannot create {}: {e}", dir.display()));
             return;
         }
-        let opener = if cfg!(windows) {
-            "explorer"
-        } else if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        if let Err(e) = std::process::Command::new(opener).arg(&dir).spawn() {
+        if let Err(e) = crate::open_externally(&dir) {
             self.show_message(format!("cannot open {}: {e}", dir.display()));
         }
     }

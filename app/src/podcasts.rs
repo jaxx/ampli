@@ -5,6 +5,7 @@
 //! podcast apps exchange subscriptions in. Episodes play straight from the web; the player
 //! seeks in them like in local files.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -15,6 +16,7 @@ use quick_xml::events::Event;
 use serde::Deserialize;
 
 use crate::browser::{About, Command, Content, Done, Item, Listing, Source};
+use crate::downloads::Downloads;
 use crate::progress::{Progress, episode_of};
 use crate::settings::write_atomically;
 
@@ -73,6 +75,8 @@ struct Episode {
     /// When it was published, in Unix seconds.
     published: Option<i64>,
     duration: Option<Duration>,
+    /// Its web page (show notes), if the feed gives one.
+    link: Option<String>,
 }
 
 pub struct Podcasts {
@@ -82,6 +86,7 @@ pub struct Podcasts {
     progress: Progress,
     /// Apple's directory, or a test server.
     directory: String,
+    downloads: Downloads,
 }
 
 impl Podcasts {
@@ -96,7 +101,64 @@ impl Podcasts {
             path,
             progress,
             directory: DIRECTORY.into(),
+            downloads: Downloads::new(None),
         }
+    }
+
+    /// An episode's own commands (see `commands`). Runs in the background: downloads take a
+    /// while.
+    fn run_episode(
+        &self,
+        client: &Client,
+        command: &str,
+        title: &str,
+        track: &Track,
+    ) -> Result<Done, NetError> {
+        let (feed, episode) =
+            episode_of(track).ok_or_else(|| NetError::Parse("not an episode".into()))?;
+        let message = match command {
+            "played" | "unplayed" => {
+                let played = command == "played";
+                self.progress.set_played(feed, episode, played);
+                format!("{title}: {}", if played { "played" } else { "not played" })
+            }
+            "download" => {
+                let size = self.downloads.download(client, track)?;
+                format!("Downloaded {title} ({:.1} MB)", size as f64 / 1e6)
+            }
+            "delete-download" => {
+                self.downloads.delete(feed, episode);
+                format!("Deleted the download of {title}")
+            }
+            "open-page" => {
+                // The episode's page, or else the podcast's website.
+                let show = self.show(client, feed, FEED_AGE)?;
+                let page = show
+                    .episodes
+                    .iter()
+                    .find(|e| e.id == episode)
+                    .and_then(|e| e.link.clone())
+                    .or(show.homepage)
+                    .ok_or_else(|| NetError::Parse("this episode has no web page".into()))?;
+                crate::open_externally(&page)
+                    .map_err(|e| NetError::Network(format!("cannot open {page}: {e}")))?;
+                return Ok(Done {
+                    message: format!("Opened {page}"),
+                    refresh: false,
+                });
+            }
+            other => return Err(NetError::Parse(format!("unknown command {other}"))),
+        };
+        Ok(Done {
+            message,
+            refresh: true,
+        })
+    }
+
+    /// Keeps episodes downloaded with the Download command in `downloads`.
+    pub fn with_downloads(mut self, downloads: Downloads) -> Self {
+        self.downloads = downloads;
+        self
     }
 
     /// Podcasts whose name or makers match `query`, as lines that open them.
@@ -230,7 +292,10 @@ impl Podcasts {
         let items = self
             .recent_unplayed(&shows, unix_now())
             .into_iter()
-            .map(|(feed, show, episode)| self.episode_item(feed, show, episode, true))
+            .map(|(feed, show, episode)| {
+                let downloaded = self.downloads.downloaded(feed);
+                self.episode_item(feed, show, episode, true, &downloaded)
+            })
             .collect();
         Ok(Listing {
             heading: "New episodes".into(),
@@ -240,7 +305,14 @@ impl Podcasts {
 
     /// An episode as a playable line: "12:30 left  3 Dec 2026  45:12", or "Played  ...".
     /// With `show_name`, the podcast's name leads the details (in lists of several podcasts).
-    fn episode_item(&self, feed: &str, show: &Show, episode: &Episode, show_name: bool) -> Item {
+    fn episode_item(
+        &self,
+        feed: &str,
+        show: &Show,
+        episode: &Episode,
+        show_name: bool,
+        downloaded: &HashSet<String>,
+    ) -> Item {
         let mut track = Track::new(Location::Url(episode.url.clone()));
         track.title = Some(episode.title.clone());
         track.artist = Some(show.title.clone());
@@ -266,6 +338,9 @@ impl Podcasts {
         let detail = [
             show_name.then(|| show.title.clone()),
             heard,
+            downloaded
+                .contains(&Downloads::key(&episode.id))
+                .then(|| "Downloaded".to_owned()),
             episode.date.clone(),
             episode.duration.map(ampli_core::format_time),
         ]
@@ -406,10 +481,11 @@ impl Source for Podcasts {
             return self.new_episodes(client);
         }
         let show = self.show(client, feed, FEED_AGE)?;
+        let downloaded = self.downloads.downloaded(feed);
         let items = show
             .episodes
             .iter()
-            .map(|episode| self.episode_item(feed, &show, episode, false))
+            .map(|episode| self.episode_item(feed, &show, episode, false, &downloaded))
             .collect();
         Ok(Listing {
             heading: show.title,
@@ -425,11 +501,21 @@ impl Source for Podcasts {
                 let Some((feed, episode)) = tracks.first().and_then(episode_of) else {
                     return Vec::new();
                 };
-                return vec![if self.progress.get(feed, episode).played {
+                let played = if self.progress.get(feed, episode).played {
                     Command::new("Mark as not played", "unplayed")
                 } else {
                     Command::new("Mark as played", "played")
-                }];
+                };
+                let download = if self.downloads.file(feed, episode).is_some() {
+                    Command::new("Delete download", "delete-download")
+                } else {
+                    Command::new("Download", "download")
+                };
+                return vec![
+                    played,
+                    download,
+                    Command::new("Open episode page", "open-page"),
+                ];
             }
         };
         let subscription = if self.subscribed(feed) {
@@ -447,20 +533,10 @@ impl Source for Podcasts {
         let feed = match &item.content {
             Content::Folder(feed) => feed,
             Content::Tracks(tracks) => {
-                let (feed, episode) = tracks
+                let track = tracks
                     .first()
-                    .and_then(episode_of)
                     .ok_or_else(|| NetError::Parse("not an episode".into()))?;
-                let played = command == "played";
-                self.progress.set_played(feed, episode, played);
-                return Ok(Done {
-                    message: format!(
-                        "{}: {}",
-                        item.title,
-                        if played { "played" } else { "not played" }
-                    ),
-                    refresh: true,
-                });
+                return self.run_episode(client, command, &item.title, track);
             }
         };
         match command {
@@ -577,6 +653,12 @@ fn parse_feed(text: &str) -> Result<Show, NetError> {
             let id = Some(entry.id.trim().to_owned())
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(|| url.clone());
+            let link = entry
+                .links
+                .iter()
+                .map(|l| l.href.trim())
+                .find(|href| is_address(href) && *href != url)
+                .map(str::to_owned);
             Some(Episode {
                 id,
                 title,
@@ -584,6 +666,7 @@ fn parse_feed(text: &str) -> Result<Show, NetError> {
                 date,
                 published,
                 duration: duration.filter(|d| !d.is_zero()),
+                link,
             })
         })
         .collect();
@@ -729,6 +812,7 @@ mod tests {
     <item>
       <title>Two: Rõõm</title>
       <guid>ep-2</guid>
+      <link>https://tea.example/two</link>
       <itunes:summary></itunes:summary>
       <pubDate>Thu, 03 Dec 2026 06:00:00 +0000</pubDate>
       <itunes:duration>45:12</itunes:duration>
@@ -1076,6 +1160,70 @@ mod tests {
             ["https://one.example/rss", "https://two.example/rss"]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn episodes_download_mark_their_line_and_delete() {
+        let audio = serve(Box::leak("not really audio ".repeat(500).into_boxed_str()));
+        let feed = FEED.replace("https://cdn.example/2.mp3", &audio);
+        let feed = serve(Box::leak(feed.into_boxed_str()));
+        let dir = temp_dir("downloads");
+        let downloads = Downloads::new(Some(dir.clone()));
+        let podcasts = Podcasts::new(None, Progress::load(None)).with_downloads(downloads.clone());
+        let client = Client::new(None);
+
+        // The episode's page comes from its <link>.
+        let show = podcasts.show(&client, &feed, FEED_AGE).unwrap();
+        assert_eq!(
+            show.episodes[0].link.as_deref(),
+            Some("https://tea.example/two")
+        );
+        assert_eq!(show.episodes[1].link, None);
+
+        let episode = || podcasts.open(&client, &feed).unwrap().items.remove(0);
+        let ids = |item: &Item| -> Vec<String> {
+            podcasts.commands(item).into_iter().map(|c| c.id).collect()
+        };
+        let item = episode();
+        assert_eq!(ids(&item), ["played", "download", "open-page"]);
+        assert!(!item.detail.contains("Downloaded"));
+
+        let done = podcasts.run(&client, "download", &item).unwrap();
+        assert_eq!(done.message, "Downloaded Two: Rõõm (0.0 MB)");
+        assert!(done.refresh);
+        let item = episode();
+        assert!(item.detail.starts_with("Downloaded  "), "{}", item.detail);
+        assert_eq!(ids(&item), ["played", "delete-download", "open-page"]);
+        let Content::Tracks(tracks) = &item.content else {
+            panic!()
+        };
+        let file = downloads.local(&tracks[0]).expect("plays from disk");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "not really audio ".repeat(500)
+        );
+
+        podcasts.run(&client, "delete-download", &item).unwrap();
+        assert!(downloads.local(&tracks[0]).is_none());
+        assert!(!episode().detail.contains("Downloaded"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A real episode downloads; prints where, to play it (`ampli --cli <file>`).
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_download() {
+        let feed = "https://feeds.npr.org/510289/podcast.xml";
+        let downloads = Downloads::new(Some(std::env::temp_dir().join("ampli-live-download")));
+        let podcasts = Podcasts::new(None, Progress::load(None)).with_downloads(downloads.clone());
+        let client = Client::new(None);
+        let item = podcasts.open(&client, feed).unwrap().items.remove(0);
+        let done = podcasts.run(&client, "download", &item).unwrap();
+        let Content::Tracks(tracks) = &item.content else {
+            panic!()
+        };
+        let file = downloads.local(&tracks[0]).unwrap();
+        eprintln!("{}\n{}", done.message, file.display());
     }
 
     #[test]

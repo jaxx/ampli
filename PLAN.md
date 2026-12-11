@@ -310,12 +310,18 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [x] Episodes play from the web and seek like local files: a file whose server serves parts of it
       (`Range`) is read through ranged requests on the stream's thread, at the address after redirects. The
       podcast's cover and website go to the Discord status
-- [ ] Description of an episode (shown where?)
+- [x] Description of an episode: "Open episode page" in its menu opens its web page (the feed's `<link>`, else
+      the podcast's website) in the browser, where show notes have their links and pictures; the skinned
+      window keeps to one-line rows
 - [x] Remember the position in each episode and resume there (`podcast-progress.txt`; less than 15 s heard is not
       kept, the last 45 s count as heard). The player starts a queued track at a given position, so the next
       episode in the playlist resumes too. "Mark as played/not played" in an episode's menu; episodes show
       "Played" or the time left; a "New episodes" folder lists unplayed episodes of the last 30 days
-- [ ] Optional download for offline listening, with a per-feed "keep the last N" rule
+- [x] Download for offline listening: "Download" in an episode's menu saves it in the config folder's
+      `podcasts` folder (a `.part` file until complete); its line shows "Downloaded" and it plays from disk,
+      also from playlist entries made before. Instead of a per-feed "keep the last N" rule, downloads of
+      episodes heard to the end are deleted at the next start, like other podcast apps do; "Delete download"
+      removes one by hand
 - [x] Episodes play through the normal player; crossfade is skipped for them (as for all web audio)
 
 #### 7.4 Internet Archive
