@@ -182,6 +182,33 @@ fn rows(c: char) -> &'static [&'static str] {
         '$' => &[
             "..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#..",
         ],
+        // Estonian (and German, Finnish) letters. Lowercase marks sit in the two rows above
+        // the letter; capitals are drawn two rows shorter to make room for theirs. The tilde
+        // needs a gap to stay apart from the o, so õ and Õ are one row shorter still.
+        'ä' => &["#..#", "....", ".###", "...#", ".###", "#..#", ".###"],
+        'ö' => &["#..#", "....", ".##.", "#..#", "#..#", "#..#", ".##."],
+        'ü' => &["#..#", "....", "#..#", "#..#", "#..#", "#..#", ".###"],
+        'õ' => &[".#.#", "#.#.", "....", ".##.", "#..#", "#..#", ".##."],
+        'š' => &[".#.#", "..#.", ".###", "#...", ".##.", "...#", "###."],
+        'ž' => &[".#.#", "..#.", "####", "...#", ".##.", "#...", "####"],
+        'Ä' => &[
+            ".#.#.", ".....", ".###.", "#...#", "#####", "#...#", "#...#",
+        ],
+        'Ö' => &[
+            ".#.#.", ".....", ".###.", "#...#", "#...#", "#...#", ".###.",
+        ],
+        'Ü' => &[
+            ".#.#.", ".....", "#...#", "#...#", "#...#", "#...#", ".###.",
+        ],
+        'Õ' => &[
+            ".##.#", "#..#.", ".....", ".###.", "#...#", "#...#", ".###.",
+        ],
+        'Š' => &[
+            ".#.#.", "..#..", ".####", "#....", ".###.", "....#", "####.",
+        ],
+        'Ž' => &[
+            ".#.#.", "..#..", "#####", "...#.", "..#..", ".#...", "#####",
+        ],
         '@' => &[
             ".###.", "#...#", "#.###", "#.#.#", "#.###", "#....", ".###.",
         ],
@@ -192,8 +219,8 @@ fn rows(c: char) -> &'static [&'static str] {
 /// Maps characters the font lacks to the closest one it has (accents are dropped).
 fn fold(c: char) -> char {
     match c {
-        'À'..='Å' => 'A',
-        'à'..='å' => 'a',
+        'À'..='Ã' | 'Å' => 'A',
+        'à'..='ã' | 'å' => 'a',
         'Ç' => 'C',
         'ç' => 'c',
         'È'..='Ë' => 'E',
@@ -202,10 +229,10 @@ fn fold(c: char) -> char {
         'ì'..='ï' => 'i',
         'Ñ' => 'N',
         'ñ' => 'n',
-        'Ò'..='Ö' | 'Ø' => 'O',
-        'ò'..='ö' | 'ø' => 'o',
-        'Ù'..='Ü' => 'U',
-        'ù'..='ü' => 'u',
+        'Ò'..='Ô' | 'Ø' => 'O',
+        'ò'..='ô' | 'ø' => 'o',
+        'Ù'..='Û' => 'U',
+        'ù'..='û' => 'u',
         'Ý' => 'Y',
         'ý' | 'ÿ' => 'y',
         'ß' => 's',
@@ -289,6 +316,39 @@ mod tests {
     }
 
     #[test]
+    fn estonian_letters_have_their_own_glyphs() {
+        for (c, base) in [
+            ('ä', 'a'),
+            ('ö', 'o'),
+            ('ü', 'u'),
+            ('õ', 'o'),
+            ('š', 's'),
+            ('ž', 'z'),
+            ('Ä', 'A'),
+            ('Ö', 'O'),
+            ('Ü', 'U'),
+            ('Õ', 'O'),
+            ('Š', 'S'),
+            ('Ž', 'Z'),
+        ] {
+            let rows = glyph(c);
+            assert_ne!(rows, glyph(base), "{c:?} looks like {base:?}");
+            assert_ne!(rows, glyph('\u{1}'), "{c:?} falls back to '?'");
+            assert_eq!(
+                rows.len(),
+                7,
+                "{c:?} has a mark and stays above the baseline"
+            );
+            let w = rows[0].len();
+            assert!(rows.iter().all(|r| r.len() == w), "{c:?} is ragged");
+            assert_eq!(w, glyph(base)[0].len(), "{c:?} is as wide as {base:?}");
+        }
+        // õ and ö differ, as do the capitals.
+        assert_ne!(glyph('õ'), glyph('ö'));
+        assert_ne!(glyph('Õ'), glyph('Ö'));
+    }
+
+    #[test]
     fn width_and_ellipsis() {
         assert_eq!(list_text_width(""), 0);
         assert_eq!(list_text_width("A"), 5);
@@ -298,7 +358,7 @@ mod tests {
         assert!(short.ends_with(".."));
         assert!(list_text_width(&short) <= 40);
         assert_eq!(ellipsize("ok", 40), "ok");
-        // Accents fold to their base letter.
+        // Accents the font lacks fold to their base letter.
         assert_eq!(glyph('é'), glyph('e'));
     }
 }

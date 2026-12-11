@@ -269,6 +269,25 @@ fn render_lyrics_snapshots() {
         "{}",
         save("lyrics-plain", &render(&lyrics, &skin, &plain), 2).display()
     );
+    // Letters with marks (Estonian here) have their own glyphs.
+    let mut estonian = plain.clone();
+    estonian.lyrics.title = "ÕHTU ÄÄREL - ÖÖ ÜLE ŠOTI ŽÜRII".into();
+    estonian.lyrics.lines = [
+        "Õhtu õues, ööbik ütleb üht",
+        "Ära jäta mind üksi siia",
+        "Šokolaad ja žürii, Öö ja Ühe",
+        "ÕUN ÄRA ÖÖ ÜKS ŠOKK ŽANR",
+    ]
+    .iter()
+    .map(|t| ampli_core::LyricLine {
+        time: None,
+        text: (*t).into(),
+    })
+    .collect();
+    println!(
+        "{}",
+        save("lyrics-estonian", &render(&lyrics, &skin, &estonian), 3).display()
+    );
     let mut none = view.clone();
     none.lyrics = Default::default();
     none.lyrics.title = "Example Artist - Kitchen Song".into();
