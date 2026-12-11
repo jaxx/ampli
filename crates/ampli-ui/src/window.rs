@@ -835,23 +835,33 @@ impl<C: Controller> App<'_, C> {
         items
     }
 
+    /// The playlist's right-click menu: for the selected entries, or (with none selected, from
+    /// below the rows) for the list as a whole.
     fn playlist_items_menu(&self) -> Vec<MenuItem> {
         let selection = self.pl.selection(&self.view.playlist.rows);
-        let Some(&first) = selection.first() else {
-            return Vec::new();
+        let mut items = match selection.first() {
+            Some(&first) => vec![
+                MenuItem::new("Play", Action::PlayEntry(first)),
+                MenuItem::new("Remove", Action::RemoveEntries(selection.clone())),
+                MenuItem::new("Crop", Action::CropEntries(selection.clone())),
+                MenuItem::new("File info...", Action::FileInfo(selection)),
+                MenuItem::Separator,
+            ],
+            None => Vec::new(),
         };
-        vec![
-            MenuItem::new("Play", Action::PlayEntry(first)),
-            MenuItem::new("Remove", Action::RemoveEntries(selection.clone())),
-            MenuItem::new("Crop", Action::CropEntries(selection.clone())),
-            MenuItem::new("File info...", Action::FileInfo(selection)),
-            MenuItem::Separator,
+        items.extend([
             MenuItem::new("Add files...", Action::AddFiles),
             MenuItem::new("Add folder...", Action::AddFolder),
             MenuItem::new("Add internet stream...", Action::AddUrl),
-            MenuItem::Separator,
-            MenuItem::new("Sort >", Action::OpenMenu(MenuKind::PlaylistSort)),
-        ]
+        ]);
+        if !self.view.playlist.rows.is_empty() {
+            items.extend([
+                MenuItem::Separator,
+                MenuItem::new("Clear playlist", Action::ClearPlaylist),
+                MenuItem::new("Sort >", Action::OpenMenu(MenuKind::PlaylistSort)),
+            ]);
+        }
+        items
     }
 
     /// Opens a menu at the pointer, or at `at` (screen pixels) for a menu opened from a menu.

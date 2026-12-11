@@ -785,8 +785,15 @@ impl Pane for PlaylistWindow {
         self.menu = None;
         let rows = &view.playlist.rows;
         let on_list = !self.shade && self.control_at(p.x, p.y) == Some(Control::List);
-        let Some(row) = self.row_at(p.y, rows.len()).filter(|_| on_list) else {
+        if !on_list {
             return Some(Action::OpenMenu(MenuKind::Context));
+        }
+        // Below the rows: the list's own menu (add, clear, sort), with nothing selected.
+        let Some(row) = self.row_at(p.y, rows.len()) else {
+            self.selected.clear();
+            self.anchor = None;
+            self.cursor = None;
+            return Some(Action::OpenMenu(MenuKind::PlaylistItems));
         };
         // Like a file manager: right-clicking outside the selection selects that row.
         let id = rows[row].id;
@@ -846,6 +853,28 @@ mod tests {
         let a = w.pointer_down(p, view);
         let b = w.pointer_up(p, view);
         a.or(b)
+    }
+
+    #[test]
+    fn right_click_on_a_row_selects_it_and_below_the_rows_selects_nothing() {
+        let (view, ids) = view(3);
+        let mut w = PlaylistWindow::new();
+        assert_eq!(
+            w.context_menu(Pointer::at(50, row_y(1)), &view),
+            Some(Action::OpenMenu(MenuKind::PlaylistItems))
+        );
+        assert_eq!(w.selection(&view.playlist.rows), vec![ids[1]]);
+        // Below the last row: the list's menu (add, clear, sort), with nothing selected.
+        assert_eq!(
+            w.context_menu(Pointer::at(50, row_y(3)), &view),
+            Some(Action::OpenMenu(MenuKind::PlaylistItems))
+        );
+        assert!(w.selection(&view.playlist.rows).is_empty());
+        // Outside the list: the main menu.
+        assert_eq!(
+            w.context_menu(Pointer::at(50, 5), &view),
+            Some(Action::OpenMenu(MenuKind::Context))
+        );
     }
 
     #[test]
