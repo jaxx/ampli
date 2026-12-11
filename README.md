@@ -23,6 +23,8 @@ A music player written in Rust that loads classic `.wsz` skins.
 - **Synced lyrics** (Alt+Y): from an `.lrc` file beside the song, the file's tags, or the open
   [LRCLIB](https://lrclib.net) database. The line being sung is highlighted; click a line to jump
   there (on the radio: click the line you hear to sync it), and nudge the timing with -/+.
+- **Discord status** (off by default, in Preferences): shows the song as "Listening to ..." in
+  your Discord profile while Discord runs on the same computer.
 - Spectrum analyzer and oscilloscope, crossfade, ReplayGain, EQ presets (imports classic
   `.eqf` files), and system media keys.
 - A line-based terminal mode: `ampli --cli music/`.

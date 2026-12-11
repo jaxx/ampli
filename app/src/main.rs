@@ -8,6 +8,7 @@
 mod browser;
 mod cli;
 mod console;
+mod discord;
 mod gui;
 mod lyrics;
 mod media;

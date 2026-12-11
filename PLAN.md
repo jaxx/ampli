@@ -313,10 +313,14 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 - [ ] Polite use: User-Agent, paging, no bulk crawling
 
 #### 7.5 Discord status
-- [ ] Rich Presence over Discord's local IPC (`discord-rich-presence`): title, artist, elapsed/remaining time,
-      paused state; an ampli application ID registered for the project
-- [ ] **Off by default** (it publishes what you listen to); a switch in preferences; clear the status when
-      playback stops or ampli exits; does nothing when Discord isn't running
+- [x] Rich Presence over Discord's local IPC, spoken by ampli itself (`app/src/discord.rs`, no extra crates):
+      "Listening to" with title, artist, elapsed/remaining time (elapsed only on streams), paused state; a
+      thread of its own, at most one update per 4 s (Discord allows 5 per 20 s), finds Discord again after
+      it restarts
+- [x] **Off by default** (it publishes what you listen to); a switch in preferences, and also off in offline
+      mode; the status clears when playback stops or ampli exits; does nothing when Discord isn't running
+- [ ] Register the ampli application at Discord and upload its logo as the asset `ampli`; the id is built in
+      through `AMPLI_DISCORD_CLIENT_ID` until then
 
 #### 7.6 Casting
 - [ ] Find devices on the local network: Chromecast via mDNS (`mdns-sd`), DLNA/UPnP renderers via SSDP (`rupnp`)

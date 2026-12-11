@@ -58,6 +58,9 @@ pub struct Preferences {
     /// Online services (station directories, podcast search, lyrics lookups). Off is
     /// "offline mode": nothing is fetched except streams the user plays.
     pub online_services: bool,
+    /// Show what is playing as the Discord status. Off by default: it tells others what the
+    /// user listens to. Needs online services on.
+    pub discord_status: bool,
     pub vis: VisSettings,
 }
 
@@ -71,6 +74,7 @@ impl Default for Preferences {
             snap_windows: true,
             system_media_controls: true,
             online_services: true,
+            discord_status: false,
             vis: VisSettings::default(),
         }
     }

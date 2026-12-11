@@ -48,3 +48,4 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-11 | ID3v2 `SYLT` frame layout (`ampli-audio/src/decoder.rs`) | Public ID3v2.4 frames specification |
 | 2026-12-11 | LRCLIB API: `/api/get`, `/api/search`, record fields, client identification (`app/src/lyrics.rs`) | Public API docs, `lrclib.net/docs` |
 | 2026-12-11 | Lyrics window, lookup order, lyrics store and offsets | Original |
+| 2026-12-11 | Discord IPC framing, handshake, `SET_ACTIVITY` and the activity object (`app/src/discord.rs`) | Public developer docs, `docs.discord.com` (RPC topic, Activity object) |

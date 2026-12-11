@@ -184,6 +184,7 @@ impl Settings {
             &mut p.system_media_controls,
         );
         flag("preferences.online_services", &mut p.online_services);
+        flag("preferences.discord_status", &mut p.discord_status);
         if let Some(mode) = get("visualizer.mode") {
             p.vis.mode = match mode {
                 "oscilloscope" => VisMode::Oscilloscope,
@@ -269,6 +270,7 @@ impl Settings {
         let _ = writeln!(out, "snap_windows = {}", p.snap_windows);
         let _ = writeln!(out, "system_media_controls = {}", p.system_media_controls);
         let _ = writeln!(out, "online_services = {}", p.online_services);
+        let _ = writeln!(out, "discord_status = {}", p.discord_status);
         let _ = writeln!(out, "\n[visualizer]");
         let mode = match p.vis.mode {
             VisMode::Spectrum => "spectrum",

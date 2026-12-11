@@ -448,9 +448,10 @@ enum Setting {
     Snap,
     MediaControls,
     Online,
+    Discord,
 }
 
-const SETTINGS: [Setting; 11] = [
+const SETTINGS: [Setting; 12] = [
     Setting::Crossfade,
     Setting::ReplayGain,
     Setting::Preamp,
@@ -462,6 +463,7 @@ const SETTINGS: [Setting; 11] = [
     Setting::Snap,
     Setting::MediaControls,
     Setting::Online,
+    Setting::Discord,
 ];
 
 const CROSSFADE_STEPS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 8, 10];
@@ -492,6 +494,7 @@ impl Setting {
             Setting::Snap => "Snap windows together",
             Setting::MediaControls => "System media keys and overlay",
             Setting::Online => "Online services",
+            Setting::Discord => "Discord status",
         }
     }
 
@@ -524,6 +527,7 @@ impl Setting {
             Setting::Snap => on_off(p.snap_windows),
             Setting::MediaControls => on_off(p.system_media_controls),
             Setting::Online => on_off(p.online_services),
+            Setting::Discord => on_off(p.discord_status),
         }
     }
 
@@ -561,6 +565,7 @@ impl Setting {
             Setting::Snap => p.snap_windows = !p.snap_windows,
             Setting::MediaControls => p.system_media_controls = !p.system_media_controls,
             Setting::Online => p.online_services = !p.online_services,
+            Setting::Discord => p.discord_status = !p.discord_status,
         }
         p
     }

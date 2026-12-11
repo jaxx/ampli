@@ -18,6 +18,7 @@ use ampli_ui::{
 use ampli_vis::{Analyzer, VisFrame};
 
 use crate::browser::{Browser, Outcome, Source};
+use crate::discord::{Activity, DiscordStatus};
 use crate::lyrics::LyricsFinder;
 use crate::media::{MediaCommand, MediaKeys, MediaState};
 use crate::radio::RadioBrowser;
@@ -48,6 +49,8 @@ pub struct Gui {
     /// The main window, for system media controls (Windows needs it).
     window: Option<*mut c_void>,
     media: Option<MediaKeys>,
+    /// The Discord status, while switched on.
+    discord: Option<DiscordStatus>,
     browser: Browser,
     lyrics: LyricsFinder,
 }
@@ -96,6 +99,7 @@ impl Gui {
             message: None,
             window: None,
             media: None,
+            discord: None,
             browser: Browser::new(client.clone(), online_sources(config_dir)),
             lyrics: LyricsFinder::new(client, config_dir),
         };
@@ -129,6 +133,21 @@ impl Gui {
                 }
             }
             (false, true) => self.media = None,
+            _ => {}
+        }
+        // Offline mode sends nothing anywhere, Discord included.
+        match (
+            p.discord_status && p.online_services,
+            self.discord.is_some(),
+        ) {
+            (true, false) => match DiscordStatus::new() {
+                Ok(discord) => self.discord = Some(discord),
+                Err(e) => {
+                    self.show_message(format!("Discord status unavailable: {e}"));
+                    self.prefs.discord_status = false;
+                }
+            },
+            (false, true) => self.discord = None,
             _ => {}
         }
     }
@@ -461,6 +480,20 @@ impl Controller for Gui {
                 Transport::Paused => MediaState::Paused,
             };
             media.update(&track_title, info.and_then(|i| i.duration), state);
+        }
+        if let Some(discord) = &mut self.discord {
+            let entry = entry_id
+                .filter(|_| transport != Transport::Stopped)
+                .and_then(|id| session.playlist.get(id));
+            discord.update(entry.map(|entry| {
+                Activity::new(
+                    &entry.track,
+                    status.position,
+                    info.and_then(|i| i.duration).or(entry.track.duration),
+                    transport == Transport::Paused,
+                    std::time::SystemTime::now(),
+                )
+            }));
         }
         View {
             transport,
