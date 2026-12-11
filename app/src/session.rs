@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ampli_audio::{Event, PlayState, Player, QueuedTrack, SUPPORTED_EXTENSIONS, Status};
+
+use crate::progress::Progress;
 use ampli_core::{
     Advance, EntryId, Location, Playlist, PlaylistFormat, RepeatMode, Track, decode_text,
 };
@@ -48,6 +50,8 @@ pub struct Session {
     kbps: Option<u32>,
     /// Bumped whenever playlist contents, order or titles change.
     revision: u64,
+    /// Where podcast episodes were left: they start there.
+    progress: Option<Progress>,
 }
 
 impl Session {
@@ -61,6 +65,7 @@ impl Session {
             volume: 0.8,
             kbps: None,
             revision: 0,
+            progress: None,
         };
         session.player.set_volume(session.volume);
         session
@@ -90,8 +95,21 @@ impl Session {
         }
     }
 
+    /// Podcast episodes start where they were left.
+    pub fn set_progress(&mut self, progress: Progress) {
+        self.progress = Some(progress);
+    }
+
     fn queued(&self, id: EntryId) -> Option<QueuedTrack> {
-        Some((id, self.playlist.get(id)?.track.location.clone()))
+        let track = &self.playlist.get(id)?.track;
+        Some(QueuedTrack {
+            id,
+            location: track.location.clone(),
+            start: self
+                .progress
+                .as_ref()
+                .map_or(Duration::ZERO, |p| p.resume_at(track)),
+        })
     }
 
     fn next_queued(&self) -> Option<QueuedTrack> {

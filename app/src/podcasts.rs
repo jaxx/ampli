@@ -14,10 +14,15 @@ use ampli_net::{Client, NetError};
 use quick_xml::events::Event;
 
 use crate::browser::{About, Command, Content, Done, Item, Listing, Source};
+use crate::progress::{Progress, episode_of};
 use crate::settings::write_atomically;
 
 /// How long a fetched feed is used before asking again (also on each start of the browser).
 const FEED_AGE: Duration = Duration::from_secs(3600);
+/// The folder of recent episodes not heard yet, across all subscriptions.
+const NEW_EPISODES: &str = "ampli:new-episodes";
+/// How far back "new" reaches.
+const NEW_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// A subscribed podcast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +49,8 @@ struct Episode {
     url: String,
     /// "3 Dec 2026"
     date: Option<String>,
+    /// When it was published, in Unix seconds.
+    published: Option<i64>,
     duration: Option<Duration>,
 }
 
@@ -51,10 +58,11 @@ pub struct Podcasts {
     subscriptions: Mutex<Vec<Subscription>>,
     /// Where subscriptions are kept, if there is a config folder.
     path: Option<PathBuf>,
+    progress: Progress,
 }
 
 impl Podcasts {
-    pub fn new(path: Option<PathBuf>) -> Self {
+    pub fn new(path: Option<PathBuf>, progress: Progress) -> Self {
         let subscriptions = path
             .as_deref()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -63,6 +71,7 @@ impl Podcasts {
         Podcasts {
             subscriptions: Mutex::new(subscriptions),
             path,
+            progress,
         }
     }
 
@@ -81,6 +90,100 @@ impl Podcasts {
 
     fn show(&self, client: &Client, feed: &str, max_age: Duration) -> Result<Show, NetError> {
         client.get_parsed(feed, Some(max_age), parse_feed)
+    }
+
+    /// Every subscription with its feed, fetched again if older than an hour (several at
+    /// once); None for a feed that can't be had.
+    fn shows(&self, client: &Client) -> Result<Vec<(Subscription, Option<Show>)>, NetError> {
+        if !client.is_online() {
+            return Err(NetError::Offline);
+        }
+        let subscriptions = lock(&self.subscriptions).clone();
+        let shows: Vec<Option<Show>> = std::thread::scope(|scope| {
+            let fetches: Vec<_> = subscriptions
+                .iter()
+                .map(|s| scope.spawn(|| self.show(client, &s.feed, FEED_AGE).ok()))
+                .collect();
+            fetches
+                .into_iter()
+                .map(|f| f.join().ok().flatten())
+                .collect()
+        });
+        Ok(subscriptions.into_iter().zip(shows).collect())
+    }
+
+    /// Episodes not heard yet from the last 30 days, newest first: (feed, show, episode).
+    fn recent_unplayed<'a>(
+        &self,
+        shows: &'a [(Subscription, Option<Show>)],
+        now: i64,
+    ) -> Vec<(&'a str, &'a Show, &'a Episode)> {
+        let since = now - NEW_FOR.as_secs() as i64;
+        let mut found: Vec<_> = shows
+            .iter()
+            .filter_map(|(s, show)| Some((s.feed.as_str(), show.as_ref()?)))
+            .flat_map(|(feed, show)| show.episodes.iter().map(move |e| (feed, show, e)))
+            .filter(|(feed, _, e)| {
+                e.published.is_some_and(|p| p >= since) && !self.progress.get(feed, &e.id).played
+            })
+            .collect();
+        found.sort_by_key(|(_, _, e)| std::cmp::Reverse(e.published));
+        found
+    }
+
+    fn new_episodes(&self, client: &Client) -> Result<Listing, NetError> {
+        let shows = self.shows(client)?;
+        let items = self
+            .recent_unplayed(&shows, unix_now())
+            .into_iter()
+            .map(|(feed, show, episode)| self.episode_item(feed, show, episode, true))
+            .collect();
+        Ok(Listing {
+            heading: "New episodes".into(),
+            items,
+        })
+    }
+
+    /// An episode as a playable line: "12:30 left  3 Dec 2026  45:12", or "Played  ...".
+    /// With `show_name`, the podcast's name leads the details (in lists of several podcasts).
+    fn episode_item(&self, feed: &str, show: &Show, episode: &Episode, show_name: bool) -> Item {
+        let mut track = Track::new(Location::Url(episode.url.clone()));
+        track.title = Some(episode.title.clone());
+        track.artist = Some(show.title.clone());
+        track.duration = episode.duration;
+        track.origin = Some(Origin::Podcast {
+            feed: feed.to_owned(),
+            episode: episode.id.clone(),
+        });
+        let state = self.progress.get(feed, &episode.id);
+        let heard = if state.played {
+            Some("Played".to_owned())
+        } else if !state.position.is_zero() {
+            Some(match episode.duration {
+                Some(length) => format!(
+                    "{} left",
+                    ampli_core::format_time(length.saturating_sub(state.position))
+                ),
+                None => format!("at {}", ampli_core::format_time(state.position)),
+            })
+        } else {
+            None
+        };
+        let detail = [
+            show_name.then(|| show.title.clone()),
+            heard,
+            episode.date.clone(),
+            episode.duration.map(ampli_core::format_time),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("  ");
+        Item {
+            title: episode.title.clone(),
+            detail,
+            content: Content::Tracks(vec![track]),
+        }
     }
 
     /// The podcast as a line that opens its episodes.
@@ -104,6 +207,12 @@ impl Podcasts {
             content: Content::Folder(feed.to_owned()),
         }
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -132,24 +241,22 @@ impl Source for Podcasts {
                 items: Vec::new(),
             });
         }
-        if !client.is_online() {
-            return Err(NetError::Offline);
-        }
-        let shows: Vec<Option<Show>> = std::thread::scope(|scope| {
-            let fetches: Vec<_> = subscriptions
+        let shows = self.shows(client)?;
+        let new = match self.recent_unplayed(&shows, unix_now()).len() {
+            0 => "none".to_owned(),
+            1 => "1 episode".to_owned(),
+            n => format!("{n} episodes"),
+        };
+        let mut items = vec![Item {
+            title: "New episodes".into(),
+            detail: new,
+            content: Content::Folder(NEW_EPISODES.into()),
+        }];
+        items.extend(
+            shows
                 .iter()
-                .map(|s| scope.spawn(|| self.show(client, &s.feed, FEED_AGE).ok()))
-                .collect();
-            fetches
-                .into_iter()
-                .map(|f| f.join().ok().flatten())
-                .collect()
-        });
-        let items = subscriptions
-            .iter()
-            .zip(&shows)
-            .map(|(s, show)| Self::show_item(&s.feed, show.as_ref(), &s.title))
-            .collect();
+                .map(|(s, show)| Self::show_item(&s.feed, show.as_ref(), &s.title)),
+        );
         Ok(Listing {
             heading: "Subscriptions".into(),
             items,
@@ -173,33 +280,14 @@ impl Source for Podcasts {
 
     /// A podcast's episodes, newest first as the feed lists them.
     fn open(&self, client: &Client, feed: &str) -> Result<Listing, NetError> {
+        if feed == NEW_EPISODES {
+            return self.new_episodes(client);
+        }
         let show = self.show(client, feed, FEED_AGE)?;
         let items = show
             .episodes
             .iter()
-            .map(|episode| {
-                let mut track = Track::new(Location::Url(episode.url.clone()));
-                track.title = Some(episode.title.clone());
-                track.artist = Some(show.title.clone());
-                track.duration = episode.duration;
-                track.origin = Some(Origin::Podcast {
-                    feed: feed.to_owned(),
-                    episode: episode.id.clone(),
-                });
-                let detail = [
-                    episode.date.clone(),
-                    episode.duration.map(ampli_core::format_time),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("  ");
-                Item {
-                    title: episode.title.clone(),
-                    detail,
-                    content: Content::Tracks(vec![track]),
-                }
-            })
+            .map(|episode| self.episode_item(feed, &show, episode, false))
             .collect();
         Ok(Listing {
             heading: show.title,
@@ -208,8 +296,19 @@ impl Source for Podcasts {
     }
 
     fn commands(&self, item: &Item) -> Vec<Command> {
-        let Content::Folder(feed) = &item.content else {
-            return Vec::new();
+        let feed = match &item.content {
+            Content::Folder(feed) if feed != NEW_EPISODES => feed,
+            Content::Folder(_) => return Vec::new(),
+            Content::Tracks(tracks) => {
+                let Some((feed, episode)) = tracks.first().and_then(episode_of) else {
+                    return Vec::new();
+                };
+                return vec![if self.progress.get(feed, episode).played {
+                    Command::new("Mark as not played", "unplayed")
+                } else {
+                    Command::new("Mark as played", "played")
+                }];
+            }
         };
         let subscription = if self.subscribed(feed) {
             Command::new("Unsubscribe", "unsubscribe")
@@ -223,8 +322,24 @@ impl Source for Podcasts {
     }
 
     fn run(&self, client: &Client, command: &str, item: &Item) -> Result<Done, NetError> {
-        let Content::Folder(feed) = &item.content else {
-            return Err(NetError::Parse("not a podcast".into()));
+        let feed = match &item.content {
+            Content::Folder(feed) => feed,
+            Content::Tracks(tracks) => {
+                let (feed, episode) = tracks
+                    .first()
+                    .and_then(episode_of)
+                    .ok_or_else(|| NetError::Parse("not an episode".into()))?;
+                let played = command == "played";
+                self.progress.set_played(feed, episode, played);
+                return Ok(Done {
+                    message: format!(
+                        "{}: {}",
+                        item.title,
+                        if played { "played" } else { "not played" }
+                    ),
+                    refresh: true,
+                });
+            }
         };
         match command {
             "subscribe" => {
@@ -322,7 +437,9 @@ fn parse_feed(text: &str) -> Result<Show, NetError> {
                     itunes_duration.or(media.duration).or(content.duration),
                 ))
             })?;
-            let date = entry.published.or(entry.updated).map(|d| {
+            let when = entry.published.or(entry.updated);
+            let published = when.as_ref().map(|d| d.timestamp().as_second());
+            let date = when.map(|d| {
                 const MONTHS: [&str; 12] = [
                     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
                     "Dec",
@@ -343,6 +460,7 @@ fn parse_feed(text: &str) -> Result<Show, NetError> {
                 title,
                 url,
                 date,
+                published,
                 duration: duration.filter(|d| !d.is_zero()),
             })
         })
@@ -608,7 +726,7 @@ mod tests {
         let dir = temp_dir("flow");
         let path = dir.join("podcasts.opml");
         let client = Client::new(None);
-        let podcasts = Podcasts::new(Some(path.clone()));
+        let podcasts = Podcasts::new(Some(path.clone()), Progress::load(None));
         assert!(podcasts.start(&client).unwrap().items.is_empty());
         assert!(
             podcasts.search(&client, "tea").is_err(),
@@ -625,9 +743,10 @@ mod tests {
         assert_eq!(podcasts.commands(show)[0].id, "unsubscribe");
 
         // Kept between runs.
-        let again = Podcasts::new(Some(path.clone()));
+        let again = Podcasts::new(Some(path.clone()), Progress::load(None));
         let start = again.start(&client).unwrap();
-        assert_eq!(start.items, std::slice::from_ref(show));
+        assert_eq!(start.items[0].title, "New episodes");
+        assert_eq!(start.items[1..], *std::slice::from_ref(show));
 
         // Its episodes play from the web, tagged with the podcast.
         let episodes = again.open(&client, &feed).unwrap();
@@ -658,7 +777,7 @@ mod tests {
         let done = again.run(&client, "unsubscribe", show).unwrap();
         assert!(done.refresh);
         assert!(
-            Podcasts::new(Some(path))
+            Podcasts::new(Some(path), Progress::load(None))
                 .start(&client)
                 .unwrap()
                 .items
@@ -672,7 +791,7 @@ mod tests {
     #[ignore = "needs the internet"]
     fn live_feeds() {
         let client = Client::new(None);
-        let podcasts = Podcasts::new(None);
+        let podcasts = Podcasts::new(None, Progress::load(None));
         for feed in std::env::var("FEEDS")
             .unwrap_or_default()
             .split_whitespace()
@@ -698,6 +817,58 @@ mod tests {
     }
 
     #[test]
+    fn episodes_show_where_they_were_left_and_what_is_new() {
+        let feed = serve(FEED);
+        let client = Client::new(None);
+        let progress = Progress::load(None);
+        let podcasts = Podcasts::new(None, progress.clone());
+        let episodes = podcasts.open(&client, &feed).unwrap();
+        let first = episodes.items[0].clone();
+        assert_eq!(first.detail, "3 Dec 2026  45:12");
+        let Content::Tracks(tracks) = &first.content else {
+            panic!("not playable");
+        };
+
+        // Heard to 12:34: the rest is shown, and it resumes there.
+        progress.listened(&tracks[0], Duration::from_secs(754), tracks[0].duration);
+        assert_eq!(progress.resume_at(&tracks[0]), Duration::from_secs(754));
+        let episodes = podcasts.open(&client, &feed).unwrap();
+        assert_eq!(episodes.items[0].detail, "32:38 left  3 Dec 2026  45:12");
+
+        // Marked as played from its menu.
+        assert_eq!(podcasts.commands(&first)[0].id, "played");
+        assert!(podcasts.run(&client, "played", &first).unwrap().refresh);
+        let episodes = podcasts.open(&client, &feed).unwrap();
+        assert_eq!(episodes.items[0].detail, "Played  3 Dec 2026  45:12");
+        assert_eq!(podcasts.commands(&first)[0].id, "unplayed");
+        assert_eq!(progress.resume_at(&tracks[0]), Duration::ZERO);
+
+        // New: not played, from the last 30 days, newest first. Episode one is a week older
+        // than two (which is now played).
+        let show = parse_feed(FEED).unwrap();
+        let shows = vec![(
+            Subscription {
+                title: show.title.clone(),
+                feed: feed.clone(),
+            },
+            Some(show.clone()),
+        )];
+        let two = show.episodes[0].published.unwrap();
+        let ids = |now: i64| -> Vec<String> {
+            podcasts
+                .recent_unplayed(&shows, now)
+                .iter()
+                .map(|(_, _, e)| e.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(two + 3600), ["ep-1"]);
+        podcasts.run(&client, "unplayed", &first).unwrap();
+        assert_eq!(ids(two + 3600), ["ep-2", "ep-1"]);
+        // A month after episode one, only two is still new.
+        assert_eq!(ids(two + 25 * 24 * 3600), ["ep-2"]);
+    }
+
+    #[test]
     fn offline_is_reported() {
         let dir = temp_dir("offline");
         let path = dir.join("podcasts.opml");
@@ -711,7 +882,7 @@ mod tests {
         .unwrap();
         let client = Client::new(None);
         client.set_online(false);
-        let podcasts = Arc::new(Podcasts::new(Some(path)));
+        let podcasts = Arc::new(Podcasts::new(Some(path), Progress::load(None)));
         assert!(matches!(podcasts.start(&client), Err(NetError::Offline)));
         assert!(matches!(
             podcasts.open(&client, "https://x/rss"),

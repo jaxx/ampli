@@ -36,7 +36,23 @@ const IDLE_WAIT: Duration = Duration::from_millis(5);
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// A track to play (a file or an internet stream), identified by its playlist entry.
-pub type QueuedTrack = (EntryId, Location);
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueuedTrack {
+    pub id: EntryId,
+    pub location: Location,
+    /// Where to start: zero for the beginning (a podcast episode resumes where it was left).
+    pub start: Duration,
+}
+
+impl QueuedTrack {
+    pub fn new(id: EntryId, location: Location) -> Self {
+        QueuedTrack {
+            id,
+            location,
+            start: Duration::ZERO,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayState {
@@ -551,17 +567,35 @@ impl Engine {
     ///
     /// A file is audible from here on. A stream connects in the background; its segment
     /// starts when its first audio arrives.
-    fn start_track(&mut self, (id, location): QueuedTrack) {
+    fn start_track(&mut self, track: QueuedTrack) {
+        let QueuedTrack {
+            id,
+            location,
+            start,
+        } = track;
+        let mut offset = Duration::ZERO;
         let source = match &location {
             Location::File(path) => match Decoder::open(path) {
-                Ok(decoder) => Source::File(decoder),
+                Ok(mut decoder) => {
+                    if !start.is_zero() {
+                        offset = decoder.seek(start).unwrap_or(Duration::ZERO);
+                    }
+                    Source::File(decoder)
+                }
                 Err(error) => {
                     self.fail(id, error);
                     self.end_playback();
                     return;
                 }
             },
-            Location::Url(url) => Source::Stream(Stream::open(url)),
+            Location::Url(url) => {
+                let mut stream = Stream::open(url);
+                // Taken as where to start, before any audio arrives.
+                if !start.is_zero() {
+                    stream.seek(start);
+                }
+                Source::Stream(stream)
+            }
         };
         let (info, gain) = match &source {
             Source::File(decoder) => {
@@ -569,7 +603,7 @@ impl Engine {
                 self.push_segment(Some(SegmentTrack {
                     id,
                     location: location.clone(),
-                    offset: Duration::ZERO,
+                    offset,
                     info: Arc::clone(&info),
                 }));
                 let gain = self.replay_gain.gain(&info.replay_gain);
@@ -649,7 +683,7 @@ impl Engine {
             // The decoder already moved on to the queued track: put that back in the queue
             // and reopen the audible one.
             if let Some(active) = self.active.take() {
-                self.next = Some((active.id, active.location));
+                self.next = Some(QueuedTrack::new(active.id, active.location));
             }
             match Decoder::open(path) {
                 Ok(decoder) => {
@@ -857,7 +891,7 @@ impl Engine {
         match self.next.take() {
             Some(next) => {
                 // Streams take a moment to connect: no crossfade into them.
-                if self.crossfader.is_enabled() && matches!(next.1, Location::File(_)) {
+                if self.crossfader.is_enabled() && matches!(next.location, Location::File(_)) {
                     self.crossfader.begin_fade();
                 } else {
                     let mut tail = std::mem::take(&mut self.mixed);

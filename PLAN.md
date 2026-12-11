@@ -307,7 +307,10 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
       (`Range`) is read through ranged requests on the stream's thread, at the address after redirects. The
       podcast's cover and website go to the Discord status
 - [ ] Description of an episode (shown where?)
-- [ ] Remember the position in each episode and resume there; mark played/unplayed; "new episodes" view
+- [x] Remember the position in each episode and resume there (`podcast-progress.txt`; less than 15 s heard is not
+      kept, the last 45 s count as heard). The player starts a queued track at a given position, so the next
+      episode in the playlist resumes too. "Mark as played/not played" in an episode's menu; episodes show
+      "Played" or the time left; a "New episodes" folder lists unplayed episodes of the last 30 days
 - [ ] Optional download for offline listening, with a per-feed "keep the last N" rule
 - [x] Episodes play through the normal player; crossfade is skipped for them (as for all web audio)
 

@@ -22,6 +22,7 @@ use crate::discord::{Activity, DiscordStatus};
 use crate::lyrics::LyricsFinder;
 use crate::media::{MediaCommand, MediaKeys, MediaState};
 use crate::podcasts::Podcasts;
+use crate::progress::Progress;
 use crate::radio::RadioBrowser;
 use crate::session::{Notice, Reorder, Session};
 
@@ -52,6 +53,8 @@ pub struct Gui {
     media: Option<MediaKeys>,
     /// The Discord status, while switched on.
     discord: Option<DiscordStatus>,
+    /// Where podcast episodes were left.
+    pub progress: Progress,
     browser: Browser,
     lyrics: LyricsFinder,
 }
@@ -67,12 +70,12 @@ fn online_client(config_dir: Option<&Path>) -> ampli_net::Client {
 }
 
 /// The browser's tabs.
-fn online_sources(config_dir: Option<&Path>) -> Vec<Arc<dyn Source>> {
+fn online_sources(config_dir: Option<&Path>, progress: &Progress) -> Vec<Arc<dyn Source>> {
     let favorites = config_dir.map(|d| d.join("radio-favorites.m3u8"));
     let podcasts = config_dir.map(|d| d.join("podcasts.opml"));
     vec![
         Arc::new(RadioBrowser::new(favorites)),
-        Arc::new(Podcasts::new(podcasts)),
+        Arc::new(Podcasts::new(podcasts, progress.clone())),
     ]
 }
 
@@ -80,7 +83,7 @@ const PLAYLIST_EXTENSIONS: [&str; 3] = ["m3u", "m3u8", "pls"];
 
 impl Gui {
     pub fn new(
-        session: Session,
+        mut session: Session,
         eq_auto: bool,
         imported: Vec<EqPreset>,
         prefs: Preferences,
@@ -89,6 +92,8 @@ impl Gui {
         let rate = session.player.output_format().0;
         // One client: the online switch in the preferences covers both.
         let client = online_client(config_dir);
+        let progress = Progress::load(config_dir.map(|d| d.join("podcast-progress.txt")));
+        session.set_progress(progress.clone());
         let mut gui = Gui {
             session,
             eq_auto,
@@ -105,7 +110,8 @@ impl Gui {
             window: None,
             media: None,
             discord: None,
-            browser: Browser::new(client.clone(), online_sources(config_dir)),
+            browser: Browser::new(client.clone(), online_sources(config_dir, &progress)),
+            progress,
             lyrics: LyricsFinder::new(client, config_dir),
         };
         gui.rebuild_presets();
@@ -485,6 +491,14 @@ impl Controller for Gui {
                 Transport::Paused => MediaState::Paused,
             };
             media.update(&track_title, info.and_then(|i| i.duration), state);
+        }
+        // Podcast episodes remember where they were left.
+        if transport == Transport::Playing
+            && let Some(entry) = status.track.and_then(|id| session.playlist.get(id))
+        {
+            let length = info.and_then(|i| i.duration).or(entry.track.duration);
+            self.progress
+                .listened(&entry.track, status.position, length);
         }
         if let Some(discord) = &mut self.discord {
             let entry = entry_id

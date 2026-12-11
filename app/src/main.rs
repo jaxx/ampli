@@ -13,6 +13,7 @@ mod gui;
 mod lyrics;
 mod media;
 mod podcasts;
+mod progress;
 mod radio;
 mod session;
 mod settings;
@@ -146,6 +147,7 @@ fn run_gui(mut session: Session, skin_path: Option<PathBuf>, has_inputs: bool) -
     );
     console::detach();
     let result = ampli_ui::run(&mut gui, skin, &mut settings.layout);
+    gui.progress.save();
 
     if let Some(dir) = &dir {
         let s = &gui.session;
