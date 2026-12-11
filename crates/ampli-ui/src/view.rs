@@ -243,6 +243,12 @@ pub enum Action {
     BrowserAdd(Vec<usize>),
     /// Back to the list before the last opened folder.
     BrowserBack,
+    /// A source's own command on a row (e.g. "add to favorites"), from
+    /// [`crate::Controller::browser_commands`].
+    BrowserCommand {
+        row: usize,
+        command: String,
+    },
 
     // Handled by the windowing layer itself:
     Close,

@@ -241,12 +241,22 @@ or extraction that breaks the terms of service), so support would be unofficial,
       message. Streams the user plays are not affected
 
 #### 7.1 Radio Browser
-- [ ] Search the open [radio-browser.info](https://www.radio-browser.info) directory by name, tag (genre), country
-      and language; lists of top-voted / most-played / recently changed stations
-- [ ] Pick an API server from the published server list at start, fall back to another on errors
-- [ ] Show codec, bitrate, country and tags per station; play with the existing stream player
-- [ ] Report a "click" when a station is played (the directory's documented etiquette); vote from the context menu
-- [ ] Favorite stations, kept between runs
+Done in `app/src/radio.rs`: the browser's first tab, "Radio". Verified against the live directory (top lists,
+search, genres, countries, languages) and by playing a station from it.
+- [x] Search the open [radio-browser.info](https://www.radio-browser.info) directory: one search box matches
+      station names and genres (merged, most voted first). The start page has folders: Favorites, Top voted, Most
+      played today, Trending, Recently added or changed, Genres, Countries, Languages
+- [x] Servers come from `all.api.radio-browser.info/json/servers` (cached for a day) in random order; a server that
+      is down moves to the back and the next one is tried. Known servers stand in only when the list is unavailable
+- [x] Each station shows bitrate, codec and country, and plays with the existing stream player. HLS stations are
+      left out, because the stream player does not support HLS
+- [x] A "click" is reported each time a station starts playing; right-click a station to vote for it (the
+      directory allows one vote per station every 10 minutes and says so)
+- [x] Favorite stations: "Add to/Remove from favorites" in the right-click menu, kept in `radio-favorites.m3u8`
+      in the config folder; shown without the network
+- Groundwork added on the way: sources can offer commands in an item's right-click menu, refresh the shown
+  list after a command, and hear when one of their tracks starts playing
+- [ ] Not done: station logos (`favicon`), showing tags, a "states/regions" level under countries
 
 **StreamURL.link** ([streamurl.link](https://streamurl.link), suggested 2026-12-11) is another good directory of
 station stream URLs, but it is **on hold as a browser source**. Checked on 2026-12-11:

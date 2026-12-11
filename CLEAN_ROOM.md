@@ -42,3 +42,5 @@ Record any non-obvious reference you use in the log below.
 | 2026-12-10 | ICY stream metadata (`icy-metaint` blocks, `StreamTitle`), `.pls`/`.m3u` station links | Publicly documented Shoutcast/Icecast protocol |
 | 2026-12-10 | Roles of the 24 `viscolor.txt` colors (background, dots, bars, oscilloscope, peaks) | Publicly documented skin format |
 | 2026-12-10 | Spectrum analysis, band layout, falloff and peaks; oscilloscope drawing; crossfade; ReplayGain math; dialogs | Original (`ampli-vis`, `ampli-audio`, `main_window.rs`, `dialog.rs`); ReplayGain tag meaning from the public ReplayGain specification |
+| 2026-12-11 | Radio Browser API: server discovery, endpoints, station fields, click and vote etiquette (`app/src/radio.rs`) | Public API docs, `api.radio-browser.info` and `docs.radio-browser.info` |
+| 2026-12-11 | Browser window, `ampli-net` client and cache, `#AMPLI-ORIGIN` playlist lines | Original |

@@ -15,6 +15,8 @@ ampli-ui.workspace = true
 ampli-vis.workspace = true
 anyhow = "1.0.105"
 rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [lints]

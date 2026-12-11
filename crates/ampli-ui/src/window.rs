@@ -53,6 +53,11 @@ pub trait Controller {
     }
     /// The browser window was shown: a good time to load what it lists.
     fn browser_shown(&mut self) {}
+    /// Extra entries for the right-click menu of these browser rows (the source's own
+    /// commands).
+    fn browser_commands(&mut self, _rows: &[usize]) -> Vec<MenuItem> {
+        Vec::new()
+    }
     /// Something worth telling the user, e.g. a skin that failed to load.
     fn notify(&mut self, message: String) {
         eprintln!("{message}");
@@ -660,11 +665,12 @@ impl<C: Controller> App<'_, C> {
     }
 
     /// The right-click menu of browser results.
-    fn browser_items_menu(&self) -> Vec<MenuItem> {
+    fn browser_items_menu(&mut self) -> Vec<MenuItem> {
         let selection = self.browser.selection(&self.view);
         let Some(&first) = selection.first() else {
             return Vec::new();
         };
+        let commands = self.controller.browser_commands(&selection);
         let browser = &self.view.browser;
         let mut items = Vec::new();
         if selection.len() == 1 && browser.rows.get(first).is_some_and(|r| r.folder) {
@@ -674,6 +680,10 @@ impl<C: Controller> App<'_, C> {
             MenuItem::new("Play", Action::BrowserPlay(selection.clone())),
             MenuItem::new("Add to playlist", Action::BrowserAdd(selection)),
         ]);
+        if !commands.is_empty() {
+            items.push(MenuItem::Separator);
+            items.extend(commands);
+        }
         if browser.can_go_back {
             items.extend([
                 MenuItem::Separator,

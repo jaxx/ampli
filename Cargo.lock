@@ -83,6 +83,8 @@ dependencies = [
  "ampli-vis",
  "anyhow",
  "rfd",
+ "serde",
+ "serde_json",
  "souvlaki",
  "windows-sys 0.61.2",
  "winresource",

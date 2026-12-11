@@ -10,6 +10,7 @@ mod cli;
 mod console;
 mod gui;
 mod media;
+mod radio;
 mod session;
 mod settings;
 
@@ -29,9 +30,10 @@ fn usage() -> String {
          Usage: ampli [--skin <file.wsz|folder>] [--cli] [files, folders, playlists or URLs]...\n\n\
          Opens the player window. Drop audio files, folders or .wsz skins on it.\n\
          Keys: z/x/c/v/b previous/play/pause/stop/next, arrows seek and volume,\n\
-         s shuffle, r repeat, Alt+G equalizer, Alt+E playlist, Ctrl+D double size,\n\
-         Ctrl+W windowshade, Ctrl+L internet stream, Ctrl+P preferences. Right-click any\n\
-         window for more. Settings and the playlist are kept between runs.\n\n\
+         s shuffle, r repeat, Alt+G equalizer, Alt+E playlist, Alt+B station browser,\n\
+         Ctrl+D double size, Ctrl+W windowshade, Ctrl+L internet stream, Ctrl+P\n\
+         preferences. Right-click any window for more. Settings and the playlist are\n\
+         kept between runs.\n\n\
          --cli runs the line-based player instead.\n\n{}",
         ampli_core::VERSION,
         cli::HELP

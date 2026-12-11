@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ampli_audio::{PlayState, ReplayGain, ReplayGainMode, SUPPORTED_EXTENSIONS};
@@ -16,8 +17,9 @@ use ampli_ui::{
 };
 use ampli_vis::{Analyzer, VisFrame};
 
-use crate::browser::{Browser, Outcome};
+use crate::browser::{Browser, Outcome, Source};
 use crate::media::{MediaCommand, MediaKeys, MediaState};
+use crate::radio::RadioBrowser;
 use crate::session::{Notice, Reorder, Session};
 
 /// How long a message replaces the title in the main window.
@@ -58,6 +60,12 @@ fn online_client(config_dir: Option<&Path>) -> ampli_net::Client {
     ampli_net::Client::new(cache)
 }
 
+/// The browser's tabs.
+fn online_sources(config_dir: Option<&Path>) -> Vec<Arc<dyn Source>> {
+    let favorites = config_dir.map(|d| d.join("radio-favorites.m3u8"));
+    vec![Arc::new(RadioBrowser::new(favorites))]
+}
+
 const PLAYLIST_EXTENSIONS: [&str; 3] = ["m3u", "m3u8", "pls"];
 
 impl Gui {
@@ -84,8 +92,7 @@ impl Gui {
             message: None,
             window: None,
             media: None,
-            // The online sources (radio directory, podcasts, ...) are added here.
-            browser: Browser::new(online_client(config_dir), Vec::new()),
+            browser: Browser::new(online_client(config_dir), online_sources(config_dir)),
         };
         gui.rebuild_presets();
         gui.apply_prefs();
@@ -366,7 +373,13 @@ impl Controller for Gui {
                     self.show_message("Nothing in the playlist can be played".into());
                 }
                 Notice::Output(error) => self.show_message(format!("Audio output: {error}")),
-                Notice::NowPlaying(_) | Notice::Stopped | Notice::StreamTitle(_) => {}
+                Notice::NowPlaying(status) => {
+                    // Online sources count their listeners (Radio Browser "clicks").
+                    if let Some(entry) = status.track.and_then(|id| self.session.playlist.get(id)) {
+                        self.browser.played(&entry.track);
+                    }
+                }
+                Notice::Stopped | Notice::StreamTitle(_) => {}
             }
         }
         let commands = self.media.as_ref().map(MediaKeys::poll).unwrap_or_default();
@@ -572,6 +585,7 @@ impl Controller for Gui {
                 self.browser_outcome(outcome);
             }
             Action::BrowserBack => self.browser.back(),
+            Action::BrowserCommand { row, command } => self.browser.command(row, &command),
 
             // Window actions are handled by the UI.
             Action::LoadSkin
@@ -672,6 +686,17 @@ impl Controller for Gui {
 
     fn browser_shown(&mut self) {
         self.browser.shown();
+    }
+
+    fn browser_commands(&mut self, rows: &[usize]) -> Vec<MenuItem> {
+        let Some(&row) = rows.first() else {
+            return Vec::new();
+        };
+        self.browser
+            .commands(rows)
+            .into_iter()
+            .map(|c| MenuItem::new(c.label, Action::BrowserCommand { row, command: c.id }))
+            .collect()
     }
 
     fn choose_skin(&mut self) -> Option<PathBuf> {

@@ -17,6 +17,9 @@ A music player written in Rust that loads classic `.wsz` skins.
   windowshade and double-size modes.
 - **Plays** MP3, FLAC, Ogg Vorbis, WAV, AAC and ALAC, gaplessly; M3U and PLS playlists.
 - **Internet radio** over HTTP/HTTPS, with stream titles (Ctrl+L, or URLs on the command line).
+- **Station browser** (Alt+B): search the open [Radio Browser](https://www.radio-browser.info)
+  directory by name or genre, or browse top lists, genres, countries and languages; keep
+  favorites. Preferences has an "Online services" switch that turns all lookups off.
 - Spectrum analyzer and oscilloscope, crossfade, ReplayGain, EQ presets (imports classic
   `.eqf` files), and system media keys.
 - A line-based terminal mode: `ampli --cli music/`.
@@ -49,7 +52,7 @@ ampli --help
 | Z X C V B | previous, play, pause, stop, next |
 | ← → / ↑ ↓ | seek / volume |
 | S, R | shuffle, repeat |
-| Alt+G, Alt+E | equalizer, playlist |
+| Alt+G, Alt+E, Alt+B | equalizer, playlist, browser |
 | Ctrl+D, Ctrl+W | double size, windowshade |
 | Ctrl+L, Ctrl+P | open an internet stream, preferences |
 
@@ -57,7 +60,8 @@ Right-click any window for the rest.
 
 ### Settings
 
-Settings, the playlist, imported EQ presets and the `skins` folder live in:
+Settings, the playlist, imported EQ presets, favorite stations, the `skins` folder and a
+`cache` folder (answers from online services, cleared after 30 days) live in:
 
 - Windows: `%APPDATA%\ampli`
 - macOS: `~/Library/Application Support/ampli`
@@ -86,6 +90,7 @@ cargo test --workspace
 | `crates/ampli-skin` | `.wsz` skin parser, built-in skin and app icon |
 | `crates/ampli-ui` | Skinned windows, rendering, docking |
 | `crates/ampli-vis` | Spectrum / oscilloscope analysis |
+| `crates/ampli-net` | HTTP client, response cache and background jobs for online services |
 
 Generated files: the icons in `assets/icons/` come from
 `cargo run -p ampli-skin --example write_icons`, and `docs/screenshot.png` from
