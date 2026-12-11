@@ -684,6 +684,7 @@ impl<C: Controller> App<'_, C> {
             MenuItem::checked("Repeat", Action::ToggleRepeat, self.view.repeat),
             MenuItem::checked("Shuffle", Action::ToggleShuffle, self.view.shuffle),
             MenuItem::Separator,
+            MenuItem::new("Cast to >", Action::OpenMenu(MenuKind::Cast)),
             MenuItem::new("Skins >", Action::OpenMenu(MenuKind::Skins)),
             MenuItem::new("Visualizer >", Action::OpenMenu(MenuKind::Visualizer)),
             MenuItem::new("Preferences...", Action::ShowPreferences),
