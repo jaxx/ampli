@@ -542,7 +542,6 @@ impl Controller for Gui {
                 .map(|e| &e.track),
             status.position,
         );
-        self.lyrics.set_auto_sync(self.prefs.auto_sync_lyrics);
         // Auto-sync listens to what is heard (on the device, while casting).
         let heard = self.autosync.tick(autosync::Frame {
             enabled: self.prefs.auto_sync_lyrics,

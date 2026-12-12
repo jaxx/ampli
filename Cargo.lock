@@ -165,7 +165,6 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "serde_json",
- "tokenizers",
 ]
 
 [[package]]
