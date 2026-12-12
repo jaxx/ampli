@@ -7,8 +7,10 @@ also what ampli's update dialog shows. Keep each section short and written for l
 
 - **Auto-sync radio lyrics** (off by default, in Preferences): ampli listens to the singing and
   syncs the lyrics of radio songs by itself, also when you tune in mid-song. A speech model
-  (290 MB, downloaded when you switch it on) recognizes the words on your computer; nothing is
-  sent anywhere.
+  (290 MB, downloaded when you switch it on) recognizes the words on your computer, with the
+  lyrics as a hint, so Estonian songs sync too; nothing is sent anywhere.
+- The lyrics window says when a radio song's lyrics have no line times, so auto-sync can't
+  follow them.
 
 ## 0.2.0
 

@@ -3,6 +3,12 @@
 //! `ampli-speech`), finds them in the lyrics and so the song's start (`LyricsAligner`). A
 //! start two different lines agree on is shown at once; a second window confirms it.
 //!
+//! Each window is heard twice. First with the lyrics as Whisper's prompt: it then writes
+//! down the words far better (for Estonian, the difference between gibberish and the
+//! lyrics), but without saying when they were sung. Then those sentences are placed in the
+//! window (`Model::align`), which also scores them: lines Whisper made up from the prompt
+//! score low and are dropped.
+//!
 //! Off by default. Switched on, the speech model (290 MB) is downloaded into the config
 //! folder's `models` folder; nothing else leaves the computer, and nothing is heard while
 //! the lyrics window is closed or the song is not a stream with synced lyrics.
@@ -15,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ampli_audio::StreamResampler;
-use ampli_core::{Heard, LyricsAligner, SongStart};
-use ampli_speech::{MODEL_FILES, Model, ModelFile, SAMPLE_RATE, Transcript};
+use ampli_core::{Heard, Lyrics, LyricsAligner, SongStart};
+use ampli_speech::{MODEL_FILES, Model, ModelFile, SAMPLE_RATE, Segment, Transcript};
 use sha2::{Digest, Sha256};
 
 use crate::lyrics::SyncTarget;
@@ -32,6 +38,13 @@ const TIME_LIMIT: Duration = Duration::from_secs(20);
 const ANNOUNCED_SLACK_MS: i64 = 30_000;
 /// The model (about 300 MB of memory) is let go after this long unused.
 const UNLOAD_AFTER: Duration = Duration::from_secs(300);
+/// Prompt tokens of lyrics given to Whisper: more lets it pick lines from further away.
+const PROMPT_TOKENS: usize = 120;
+/// A sentence placed in the window with a lower score (mean log probability of its words)
+/// was most likely made up from the prompt.
+const MIN_SCORE: f32 = -4.5;
+/// Once the song's start is roughly known, the prompt begins this long before the window.
+const PROMPT_LEAD_MS: i64 = 5_000;
 /// Played audio and the playback position may drift apart this much before the window is
 /// started again (a pause in the frames, e.g. while a window is dragged).
 const MAX_DRIFT_MS: i64 = 400;
@@ -81,6 +94,7 @@ enum Download {
 /// The song being listened to.
 struct Listening {
     key: String,
+    lyrics: Lyrics,
     aligner: LyricsAligner,
     windows: usize,
     reported: Option<SongStart>,
@@ -88,6 +102,47 @@ struct Listening {
     /// guesses it anew for each window otherwise, and guesses wrong over music.
     language: Option<String>,
     done: bool,
+}
+
+impl Listening {
+    /// The lyric lines to prompt the window starting at `start_ms` with: from shortly
+    /// before the window once the song's start is roughly known, else each line once, in
+    /// order (the song may have been tuned into anywhere).
+    fn prompt_lines(&self, start_ms: i64) -> Vec<String> {
+        let texts = self
+            .lyrics
+            .lines
+            .iter()
+            .map(|l| (l.time, l.text.trim()))
+            .filter(|(_, text)| !text.is_empty());
+        match self.aligner.start() {
+            Some(song) => {
+                let from = start_ms - song.start_ms - PROMPT_LEAD_MS;
+                texts
+                    .filter(|(time, _)| time.is_some_and(|t| t.as_millis() as i64 >= from))
+                    .map(|(_, text)| text.to_owned())
+                    .collect()
+            }
+            None => {
+                let mut lines: Vec<String> = Vec::new();
+                for (_, text) in texts {
+                    if !lines.iter().any(|l| l == text) {
+                        lines.push(text.to_owned());
+                    }
+                }
+                lines
+            }
+        }
+    }
+}
+
+/// A window to recognize.
+struct Job {
+    key: String,
+    language: Option<String>,
+    prompt: Vec<String>,
+    start_ms: i64,
+    pcm: Vec<f32>,
 }
 
 /// A window's recognition result.
@@ -148,14 +203,20 @@ impl AutoSync {
             return out;
         };
         out.listening = true;
-        let (key, language) = (song.key.clone(), song.language.clone());
         let position_ms = frame.position.as_millis() as i64;
         self.collector.push(frame.played, frame.rate, position_ms);
         if self.busy {
             // The next window waits for this one: keep its newest part.
             self.collector.keep_last(WINDOW);
         } else if let Some((start_ms, pcm)) = self.collector.take(WINDOW) {
-            self.recognize(key, language, start_ms, pcm);
+            let job = Job {
+                key: song.key.clone(),
+                language: song.language.clone(),
+                prompt: song.prompt_lines(start_ms),
+                start_ms,
+                pcm,
+            };
+            self.recognize(job);
         }
         out
     }
@@ -274,6 +335,7 @@ impl AutoSync {
         self.collector.clear();
         self.song = Some(Listening {
             aligner: LyricsAligner::new(&target.lyrics, target.around, ANNOUNCED_SLACK_MS),
+            lyrics: target.lyrics,
             key: target.key,
             windows: 0,
             reported: None,
@@ -282,7 +344,7 @@ impl AutoSync {
         });
     }
 
-    fn recognize(&mut self, key: String, language: Option<String>, start_ms: i64, pcm: Vec<f32>) {
+    fn recognize(&mut self, job: Job) {
         let (model, dir, results) = (
             Arc::clone(&self.model),
             self.dir.clone().unwrap_or_default(),
@@ -291,10 +353,10 @@ impl AutoSync {
         self.busy = true;
         self.last_used = Instant::now();
         spawn("auto-sync", move || {
-            let result = transcribe(&model, &dir, &pcm, language.as_deref());
+            let result = hear(&model, &dir, &job.pcm, job.language.as_deref(), &job.prompt);
             let _ = results.send(Recognized {
-                key,
-                start_ms,
+                key: job.key,
+                start_ms: job.start_ms,
                 result,
             });
         });
@@ -325,12 +387,15 @@ impl AutoSync {
     }
 }
 
-/// Recognizes one window (on a worker thread), loading the model first if needed.
-fn transcribe(
+/// Recognizes one window (on a worker thread), loading the model first if needed: the
+/// words heard with `prompt` (lyric lines, in the order they may come) steering Whisper,
+/// then placed in the window. `language` is Whisper's guess when not given.
+fn hear(
     model: &Mutex<Option<Model>>,
     dir: &Path,
     pcm: &[f32],
     language: Option<&str>,
+    prompt: &[String],
 ) -> Result<Transcript, String> {
     let mut slot = model
         .lock()
@@ -338,10 +403,69 @@ fn transcribe(
     if slot.is_none() {
         *slot = Some(Model::load(dir).map_err(|e| e.to_string())?);
     }
-    let model = slot.as_mut().ok_or("no speech model")?;
-    model
-        .transcribe(pcm, language, TIME_LIMIT)
-        .map_err(|e| e.to_string())
+    let model = slot.as_ref().ok_or("no speech model")?;
+    let audio = model.encode(pcm).map_err(|e| e.to_string())?;
+    let prompt = prompt_text(model, prompt);
+    let read = model
+        .transcribe(
+            &audio,
+            language,
+            Some(prompt.as_str()).filter(|p| !p.is_empty()),
+            TIME_LIMIT,
+        )
+        .map_err(|e| e.to_string())?;
+    let text: String = read
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let sentences: Vec<&str> = text
+        .split(['.', '!', '?', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let placed = model
+        .align(&audio, Some(&read.language), &sentences, TIME_LIMIT)
+        .map_err(|e| e.to_string())?;
+    let segments = placed
+        .into_iter()
+        // A sentence placed at the very start of the window is where Whisper puts what it
+        // can't place.
+        .filter(|a| a.score >= MIN_SCORE && !a.start.is_zero())
+        .map(|a| Segment {
+            start: a.start,
+            end: a.end,
+            text: a.text,
+        })
+        .collect();
+    Ok(Transcript {
+        language: read.language,
+        segments,
+    })
+}
+
+/// As many of `lines` as fit Whisper's prompt, each ended as a sentence (so that what
+/// Whisper writes down splits into lines again).
+fn prompt_text(model: &Model, lines: &[String]) -> String {
+    let mut text = String::new();
+    for line in lines {
+        let line = if line.ends_with(['.', '!', '?', ',']) {
+            line.clone()
+        } else {
+            format!("{line}.")
+        };
+        let longer = if text.is_empty() {
+            line
+        } else {
+            format!("{text} {line}")
+        };
+        if model.prompt_len(&longer) > PROMPT_TOKENS {
+            break;
+        }
+        text = longer;
+    }
+    text
 }
 
 /// Played audio gathered into a window at Whisper's sample rate, with where in the stream it
@@ -614,12 +738,16 @@ mod tests {
 
     /// Listens to a radio recording with the real model, as the GUI would. Run by hand:
     /// `AMPLI_SPEECH_MODEL=<model folder> AMPLI_SYNC_CLIP=<audio> AMPLI_SYNC_LRC=<lrc>
-    /// cargo test --release -p ampli hears_a_recording -- --ignored --nocapture`. The clip is
-    /// taken as tuned in at its start; prints the song start found, window by window.
+    /// cargo test --release -p ampli hears_a_recording -- --ignored --nocapture`.
+    /// `AMPLI_SYNC_FROM` and `AMPLI_SYNC_TO` (seconds) pick the song out of a longer
+    /// recording; it is taken as tuned in at its start (or, with `AMPLI_SYNC_ANNOUNCED`, as
+    /// announced then). Prints the song start found, window by window, in seconds from the
+    /// recording's start.
     #[test]
     #[ignore = "needs the speech model and a recording"]
     fn hears_a_recording() {
         let var = |name| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let secs = |name| std::env::var(name).ok().map(|v| v.parse::<f64>().unwrap());
         let model = PathBuf::from(var("AMPLI_SPEECH_MODEL"));
         let lyrics =
             ampli_core::Lyrics::parse(&std::fs::read_to_string(var("AMPLI_SYNC_LRC")).unwrap());
@@ -633,18 +761,36 @@ mod tests {
                     .map(|f| f.iter().sum::<f32>() / f.len() as f32),
             );
         }
+        let at = |s: f64| ((s * f64::from(rate)) as usize).min(mono.len());
+        let from = secs("AMPLI_SYNC_FROM").unwrap_or(0.0);
+        let to = secs("AMPLI_SYNC_TO").unwrap_or(f64::MAX);
+        let mono = &mono[at(from)..at(to)];
+        let from_ms = (from * 1000.0) as i64;
+        let around = std::env::var("AMPLI_SYNC_ANNOUNCED")
+            .is_ok()
+            .then_some(from_ms);
         let slot = Mutex::new(None);
-        let mut aligner = LyricsAligner::new(&lyrics, None, ANNOUNCED_SLACK_MS);
+        let mut song = Listening {
+            key: String::new(),
+            aligner: LyricsAligner::new(&lyrics, around, ANNOUNCED_SLACK_MS),
+            lyrics,
+            windows: 0,
+            reported: None,
+            language: None,
+            done: false,
+        };
         let mut collector = Collector::default();
         let frame = (rate as usize) / 30;
         for (i, played) in mono.chunks(frame).enumerate() {
-            let position = ((i * frame + played.len()) as u64 * 1000 / u64::from(rate)) as i64;
+            let position =
+                from_ms + ((i * frame + played.len()) as u64 * 1000 / u64::from(rate)) as i64;
             collector.push(played, rate, position);
             let Some((start_ms, pcm)) = collector.take(WINDOW) else {
                 continue;
             };
             let started = Instant::now();
-            let transcript = transcribe(&slot, &model, &pcm, None).unwrap();
+            let prompt = song.prompt_lines(start_ms);
+            let transcript = hear(&slot, &model, &pcm, song.language.as_deref(), &prompt).unwrap();
             let heard: Vec<Heard> = transcript
                 .segments
                 .iter()
@@ -653,12 +799,20 @@ mod tests {
                     text: s.text.clone(),
                 })
                 .collect();
-            aligner.add_window(&heard);
+            if song.aligner.add_window(&heard) > 0 && song.language.is_none() {
+                song.language = Some(transcript.language.clone());
+            }
             println!(
-                "window at {start_ms} ms ({:.1?}): {heard:?}",
-                started.elapsed()
+                "window at {:.1} s ({:.1?}, {}): {:?}",
+                start_ms as f64 / 1000.0,
+                started.elapsed(),
+                transcript.language,
+                heard
+                    .iter()
+                    .map(|h| format!("{:.1} {}", h.at_ms as f64 / 1000.0, h.text))
+                    .collect::<Vec<_>>()
             );
-            println!("  song start: {:?}", aligner.start());
+            println!("  song start: {:?}", song.aligner.start());
         }
     }
 }

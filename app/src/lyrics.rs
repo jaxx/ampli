@@ -177,6 +177,8 @@ pub struct LyricsFinder {
     found: Option<Lookup>,
     /// Auto-sync is listening to the song.
     listening: bool,
+    /// Auto-sync is switched on (the status then says when it can't help).
+    auto_sync: bool,
     view: LyricsView,
 }
 
@@ -192,6 +194,7 @@ impl LyricsFinder {
             song: None,
             found: None,
             listening: false,
+            auto_sync: false,
             view: LyricsView::default(),
         }
     }
@@ -337,6 +340,14 @@ impl LyricsFinder {
         })
     }
 
+    /// Auto-sync was switched on or off.
+    pub fn set_auto_sync(&mut self, on: bool) {
+        if on != self.auto_sync {
+            self.auto_sync = on;
+            self.rebuild();
+        }
+    }
+
     /// Auto-sync started or stopped listening to the song.
     pub fn set_listening(&mut self, listening: bool) {
         if listening != self.listening {
@@ -405,6 +416,11 @@ impl LyricsFinder {
                             format!("{source} - tuned in mid-song: {how}"),
                         )
                     }
+                    // Plain lyrics: nothing to line the singing up with.
+                    (true, _) if self.auto_sync => (
+                        shifted(lyrics, 0, 0),
+                        format!("{source} - no line times, so auto-sync can't follow them"),
+                    ),
                     (true, _) => (shifted(lyrics, 0, 0), source.clone()),
                 },
                 Lookup::Instrumental => (Rc::new([]), "Instrumental".into()),
@@ -1065,6 +1081,20 @@ mod tests {
             source: "Lyrics: LRCLIB".into(),
         });
         assert_eq!(finder.sync_target().unwrap().around, Some(199_500));
+        // Plain lyrics (common for Estonian songs on LRCLIB) can't be synced: say so.
+        finder.found = Some(Lookup::Lyrics {
+            lyrics: Lyrics::plain("Carmen tantsib klubides"),
+            source: "Lyrics: LRCLIB".into(),
+        });
+        finder.rebuild();
+        assert_eq!(finder.sync_target(), None);
+        assert_eq!(finder.view().status, "Lyrics: LRCLIB");
+        finder.set_auto_sync(true);
+        assert!(
+            finder.view().status.contains("auto-sync can't"),
+            "{}",
+            finder.view().status
+        );
         // Files are never listened to.
         finder.update(
             Some(&Track::new(Location::File("a.mp3".into()))),

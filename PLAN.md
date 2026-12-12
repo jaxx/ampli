@@ -449,8 +449,27 @@ open one, run on the user's computer. Nothing is sent anywhere.
     Heart" (announced while listening, the DJ talking over its intro) synced at 74.8 s from window 2,
     confirmed by window 4. Erasure "A Little Respect" (tuned in mid-song): three windows heard too badly,
     nothing decided before the song ended
-  - Not yet: listened to while it works (glitches while Whisper uses every core?), more recordings (Estonian
-    ones especially), Linux and macOS
+  - Estonian (2026-12-12, 45 minutes each of Raadio Elmar and Võmba FM, 19 songs): only 3 had lyrics on LRCLIB
+    (Ines "Öelda võin" and Alice DeeJay synced, Birgit "Kolm kuud" plain); missing lyrics, not recognition,
+    limit auto-sync on Estonian radio. Unprompted, Whisper base turns Estonian singing into near-gibberish
+    ("Poneki keitimeistinkel", 5 of 23 phrases like a lyric line). So each window is now heard twice: first
+    with the lyrics as Whisper's prompt (120 tokens of lines, each ended with "."; from 5 s before the window
+    once the start is roughly known, else each line once), which writes down the lyrics almost word for word
+    but leaves out the timestamps; then those sentences are forced through the decoder without the prompt
+    (`Model::align`), Whisper choosing only the timestamps around them and scoring the words. Sentences
+    scoring under -4.5 (mean log probability) or placed at 0.00 (where Whisper puts what it can't place) are
+    dropped. The language is guessed with the prompt before `<|startoftranscript|>`, so Estonian lyrics give
+    "et"
+  - With the prompt (`hears_a_recording` on the recordings): Ines synced at 172.05 s from the first window
+    (3 lines), confirmed by the second, and every later window agreed within 0.3 s; Pet Shop Boys unchanged
+    (-40.7 s, confirmed by window 2); Alice DeeJay's chorus lines, 3.5 s apart, first gave a start 7 s late
+    (window 3, "checking..."), corrected and confirmed by window 6. Intros and instrumental parts gave
+    nothing, no invented lines
+  - The decoder is ampli's own (`ampli-speech/src/net.rs`, candle's weights and layers): it keeps the keys and
+    values of tokens already fed, where candle's decoder recomputes every token each step (fine for 20
+    tokens, slow behind a 120-token prompt). Checked against candle's to 1e-2 in the logits
+    (`matches_candle`, ignored). Two passes now take 2–3 s of CPU per window, less than one pass before
+  - Not yet: listened to while it works (glitches while Whisper uses every core?), Linux and macOS
 - [ ] **Timing for plain lyrics**: when only unsynced lyrics are found, align them to the file once in the
       background and keep the result as `.lrc` in the lyrics folder
 - [ ] **Word-by-word highlighting**: the alignment gives word times; the window fills the current line word by
@@ -466,8 +485,8 @@ open one, run on the user's computer. Nothing is sent anywhere.
       recognizing sung words proves too unreliable. Model licenses must allow use in ampli (no non-commercial
       ones, such as Meta's MMS)
   - Chose neither: [candle](https://github.com/huggingface/candle) (MIT/Apache, Hugging Face), pure Rust, so
-    no CMake or C++ toolchain (as with `rust_cast`, ampli avoids those). Its Whisper model with ampli's own
-    decoding loop (OpenAI's timestamp rules, a stop when three segments repeat, a 20 s limit), mel filters
+    no CMake or C++ toolchain (as with `rust_cast`, ampli avoids those). Its Whisper layers (in ampli's own
+    network with a cached decoder, see above) with ampli's own decoding loop (OpenAI's timestamp rules, a stop when three segments repeat, a 20 s limit), mel filters
     computed in code (checked against librosa's to 2e-9). As fast as whisper.cpp in the test: 3–5 s per 20 s
     window for base
 - Risks: singing over loud instruments is far harder than speech; Estonian is weaker than English in small

@@ -42,8 +42,10 @@ A music player written in Rust that loads classic `.wsz` skins.
 - **Auto-sync radio lyrics** (off by default, in Preferences): while the lyrics window is
   open, ampli listens to the singing and syncs radio lyrics by itself, usually about half a minute
   into a song (also after tuning in mid-song). The words are recognized on your computer by a
-  speech model (OpenAI's Whisper, downloaded once, 290 MB); nothing is sent anywhere. It catches
-  about half of the songs, fewer with little singing; clicking the line you hear still works.
+  speech model (OpenAI's Whisper, downloaded once, 290 MB), helped by the song's lyrics, so it
+  also works for Estonian and other languages the model knows less well; nothing is sent
+  anywhere. It needs synced lyrics and catches about half of the songs, fewer with little
+  singing; clicking the line you hear still works.
 - **Discord status** (off by default, in Preferences): shows the song as "Listening to ..." in
   your Discord profile while Discord runs on the same computer.
 - Spectrum analyzer and oscilloscope, crossfade, ReplayGain, EQ presets (imports classic
