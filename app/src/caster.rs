@@ -9,8 +9,9 @@ use std::time::Duration;
 use ampli_audio::{PlayState, Player};
 use ampli_ui::{Action, MenuItem};
 
-use crate::cast::{CastSession, CastState, Device, discover};
+use crate::cast::{CastSession, CastState, Device, Kind, Session, discover};
 use crate::cast_server::CastServer;
+use crate::dlna::DlnaSession;
 
 /// How long a search listens for answers.
 const SEARCH: Duration = Duration::from_secs(3);
@@ -19,7 +20,7 @@ const SEARCH: Duration = Duration::from_secs(3);
 const USUAL_DELAY: Duration = Duration::from_millis(7500);
 
 struct Casting {
-    session: CastSession,
+    session: Box<dyn Session>,
     server: CastServer,
     /// The player sends its audio to the stream (the device has asked for it).
     live: bool,
@@ -90,7 +91,7 @@ impl Caster {
             self.search();
         }
         let searching = self.searching.load(Ordering::Acquire);
-        let current = self.casting.as_ref().map(|c| c.session.device.address);
+        let current = self.casting.as_ref().map(|c| c.session.device().address);
         let mut items: Vec<MenuItem> = devices
             .iter()
             .flatten()
@@ -135,7 +136,15 @@ impl Caster {
             Err(e) => return format!("Cannot cast: {e}"),
         };
         let message = format!("Connecting to {}...", device.name);
-        let session = CastSession::start(device, server.port(), "ampli".into());
+        let session: Box<dyn Session> = match device.kind {
+            Kind::Cast => Box::new(CastSession::start(device, server.port(), "ampli".into())),
+            Kind::Dlna { .. } => Box::new(DlnaSession::start(
+                device,
+                server.port(),
+                server.rate(),
+                "ampli".into(),
+            )),
+        };
         self.casting = Some(Casting {
             session,
             server,
@@ -151,7 +160,7 @@ impl Caster {
     pub fn stop(&mut self, player: &Player) -> Option<String> {
         let casting = self.casting.take()?;
         player.set_casting(false);
-        Some(casting.session.device.name.clone())
+        Some(casting.session.device().name.clone())
     }
 
     /// How far behind ampli the sound is heard while casting: what is shown waits that long.
@@ -165,7 +174,7 @@ impl Caster {
     pub fn tick(&mut self, player: &Player) -> Option<String> {
         let casting = self.casting.as_mut()?;
         if let CastState::Ended(reason) = casting.session.state() {
-            let name = casting.session.device.name.clone();
+            let name = casting.session.device().name.clone();
             self.stop(player);
             return Some(match reason {
                 Some(reason) => format!("Casting to {name} ended: {reason}"),
@@ -177,7 +186,7 @@ impl Caster {
             // From now on the device plays what ampli plays; this computer is silent.
             player.set_casting(true);
             casting.live = true;
-            message = Some(format!("Casting to {}", casting.session.device.name));
+            message = Some(format!("Casting to {}", casting.session.device().name));
         }
         casting.measure();
         let paused = player.status().state == PlayState::Paused;
@@ -209,10 +218,10 @@ mod tests {
         }
     }
 
-    /// The real thing: plays a track quietly, casts it to the first device found, pauses and
-    /// resumes it there, and stops casting.
+    /// The real thing: plays a track quietly, casts it (to `CAST_TO`, or the first Cast device),
+    /// pauses and resumes it there, and stops casting.
     #[test]
-    #[ignore = "needs a Cast device and an audio output; plays on the device"]
+    #[ignore = "needs a device to cast to and an audio output; plays on the device"]
     fn live_cast_from_the_player() {
         let t0 = Instant::now();
         let player = Player::new().expect("audio output");
@@ -232,10 +241,21 @@ mod tests {
             t0.elapsed().as_secs_f32(),
             lock(&caster.devices)
         );
+        // CAST_TO picks a device by (part of) its name; otherwise the first Cast device.
+        let wanted = std::env::var("CAST_TO").ok();
+        let index = lock(&caster.devices)
+            .as_ref()
+            .and_then(|devices| {
+                devices.iter().position(|d| match &wanted {
+                    Some(name) => d.name.contains(name.as_str()),
+                    None => d.kind == crate::cast::Kind::Cast,
+                })
+            })
+            .expect("no such device");
         eprintln!(
             "{:.1}s {}",
             t0.elapsed().as_secs_f32(),
-            caster.cast_to(0, &player)
+            caster.cast_to(index, &player)
         );
         let mut said = Vec::new();
         wait(

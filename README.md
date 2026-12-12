@@ -30,8 +30,8 @@ A music player written in Rust that loads classic `.wsz` skins.
   Archive, netlabels, LibriVox audiobooks or old time radio. Opening an item lists its tracks in the
   best format it has (FLAC, Ogg or MP3); Play adds a whole concert or album. The item's license shows
   above its tracks and in File info.
-- **Casting** (main menu, "Cast to"): plays on a Chromecast or a TV or speaker with Chromecast built
-  in. The device plays what ampli plays, with your EQ, crossfade and volume, gaplessly across tracks;
+- **Casting** (main menu, "Cast to"): plays on a Chromecast, a TV or speaker with Chromecast built
+  in, or a DLNA TV or speaker (most smart TVs). The device plays what ampli plays, with your EQ, crossfade and volume, gaplessly across tracks;
   pause, seek and the playlist work as usual. The device plays some seconds later than ampli would;
   the visualizer, time and lyrics wait for it, so they match what you hear. The first
   time, Windows asks whether ampli may accept connections on your network: allow it, so the device

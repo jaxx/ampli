@@ -29,6 +29,26 @@ const PORT: u16 = 8009;
 pub struct Device {
     pub name: String,
     pub address: IpAddr,
+    pub kind: Kind,
+}
+
+/// How ampli talks to a device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// The Cast protocol (Chromecast, TVs with Chromecast built in).
+    Cast,
+    /// UPnP AVTransport, at this control address (DLNA renderers; see [`crate::dlna`]).
+    Dlna { control: String },
+}
+
+/// A device playing ampli's stream, whichever way ampli talks to it. Ends when dropped.
+pub trait Session: Send {
+    fn device(&self) -> &Device;
+    fn state(&self) -> CastState;
+    fn pause(&self);
+    fn play(&self);
+    /// How far into the stream the device is now, by its last report.
+    fn played(&self) -> Option<Duration>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -356,22 +376,27 @@ impl CastSession {
             thread,
         }
     }
+}
 
-    pub fn state(&self) -> CastState {
+impl Session for CastSession {
+    fn device(&self) -> &Device {
+        &self.device
+    }
+
+    fn state(&self) -> CastState {
         lock(&self.shared).state.clone()
     }
 
-    /// How far into the stream the device is now, by its last report.
-    pub fn played(&self) -> Option<Duration> {
+    fn played(&self) -> Option<Duration> {
         let (at, when, moving) = lock(&self.shared).played?;
         Some(if moving { at + when.elapsed() } else { at })
     }
 
-    pub fn pause(&self) {
+    fn pause(&self) {
         let _ = self.requests.send(Request::Pause);
     }
 
-    pub fn play(&self) {
+    fn play(&self) {
         let _ = self.requests.send(Request::Play);
     }
 }
@@ -550,10 +575,10 @@ fn run(
 // ---------------------------------------------------------------------------------------------
 // Discovery
 
-/// Looks for Cast devices on the local networks for about `wait`: an SSDP search sent from each
-/// of this computer's network addresses (so it also goes out where a virtual adapter has the
-/// default route), and answers from devices that say they are Chromecasts. Each one's name
-/// comes from its description.
+/// Looks for devices to cast to on the local networks for about `wait`: SSDP searches sent from
+/// each of this computer's network addresses (so they also go out where a virtual adapter has
+/// the default route), for Cast devices and for DLNA media renderers. Each one's name comes from
+/// its description. A device that speaks both is cast to.
 pub fn discover(wait: Duration) -> Vec<Device> {
     let sources: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
@@ -563,8 +588,16 @@ pub fn discover(wait: Duration) -> Vec<Device> {
             _ => None,
         })
         .collect();
-    let search = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n\
-                  MX: 1\r\nST: urn:dial-multiscreen-org:service:dial:1\r\n\r\n";
+    let search = |target: &str| {
+        format!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n\
+             MX: 1\r\nST: {target}\r\n\r\n"
+        )
+    };
+    let searches = [
+        search("urn:dial-multiscreen-org:service:dial:1"),
+        search(RENDERER),
+    ];
     let sockets: Vec<UdpSocket> = sources
         .iter()
         .filter_map(|&ip| {
@@ -572,13 +605,16 @@ pub fn discover(wait: Duration) -> Vec<Device> {
             socket
                 .set_read_timeout(Some(Duration::from_millis(100)))
                 .ok()?;
-            socket
-                .send_to(search.as_bytes(), ("239.255.255.250", 1900))
-                .ok()?;
+            for search in &searches {
+                socket
+                    .send_to(search.as_bytes(), ("239.255.255.250", 1900))
+                    .ok()?;
+            }
             Some(socket)
         })
         .collect();
-    let mut found: Vec<(IpAddr, String)> = Vec::new();
+    let mut casts: Vec<(IpAddr, String)> = Vec::new();
+    let mut renderers: Vec<(IpAddr, String)> = Vec::new();
     let end = Instant::now() + wait;
     let mut buf = [0u8; 2048];
     while Instant::now() < end && !sockets.is_empty() {
@@ -588,32 +624,75 @@ pub fn discover(wait: Duration) -> Vec<Device> {
             };
             let answer = String::from_utf8_lossy(&buf[..n]);
             if let Some(location) = cast_location(&answer)
-                && !found.iter().any(|(ip, _)| *ip == from.ip())
+                && !casts.iter().any(|(ip, _)| *ip == from.ip())
             {
-                found.push((from.ip(), location));
+                casts.push((from.ip(), location));
+            } else if let Some(location) = renderer_location(&answer)
+                && !renderers.iter().any(|(_, l)| *l == location)
+            {
+                renderers.push((from.ip(), location));
             }
         }
     }
     // DIAL is also how TVs start their YouTube or Netflix apps: only devices that answer on
     // the Cast port are Cast devices.
-    found.retain(|(address, _)| {
+    casts.retain(|(address, _)| {
         TcpStream::connect_timeout(&SocketAddr::new(*address, PORT), Duration::from_millis(800))
             .is_ok()
     });
     let agent = ampli_net::agent();
-    found
-        .into_iter()
-        .map(|(address, location)| {
-            let name = agent
-                .get(&location)
-                .call()
-                .ok()
-                .and_then(|mut r| r.body_mut().read_to_string().ok())
+    let description = |location: &str| {
+        agent
+            .get(location)
+            .call()
+            .ok()
+            .and_then(|mut r| r.body_mut().read_to_string().ok())
+    };
+    let mut devices: Vec<Device> = casts
+        .iter()
+        .map(|(address, location)| Device {
+            name: description(location)
                 .and_then(|xml| friendly_name(&xml))
-                .unwrap_or_else(|| address.to_string());
-            Device { name, address }
+                .unwrap_or_else(|| address.to_string()),
+            address: *address,
+            kind: Kind::Cast,
         })
-        .collect()
+        .collect();
+    for (address, location) in renderers {
+        if casts.iter().any(|(ip, _)| *ip == address) {
+            continue;
+        }
+        if let Some((name, control)) =
+            description(&location).and_then(|xml| crate::dlna::describe(&xml, &location))
+        {
+            devices.push(Device {
+                name,
+                address,
+                kind: Kind::Dlna { control },
+            });
+        }
+    }
+    devices
+}
+
+/// What DLNA media renderers answer to.
+const RENDERER: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
+
+/// The description address in an SSDP answer from a DLNA media renderer.
+fn renderer_location(answer: &str) -> Option<String> {
+    let mut location = None;
+    let mut renderer = false;
+    for line in answer.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "location" => location = Some(value.trim().to_owned()),
+            "st" | "nt" => renderer |= value.trim() == RENDERER,
+            _ => {}
+        }
+    }
+    location.filter(|l| renderer && l.starts_with("http://"))
 }
 
 /// The description address in an SSDP answer from a Cast device.
@@ -634,7 +713,7 @@ fn cast_location(answer: &str) -> Option<String> {
     location.filter(|l| cast && l.starts_with("http://"))
 }
 
-fn friendly_name(xml: &str) -> Option<String> {
+pub(crate) fn friendly_name(xml: &str) -> Option<String> {
     let start = xml.find("<friendlyName>")? + "<friendlyName>".len();
     let end = start + xml[start..].find("</friendlyName>")?;
     let name = xml[start..end]
@@ -679,9 +758,27 @@ mod tests {
         let router = "HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.1:5000/rootDesc.xml\r\n\
             SERVER: Linux UPnP/1.0 MiniUPnPd/2.0\r\nST: upnp:rootdevice\r\n\r\n";
         assert_eq!(cast_location(router), None);
+        let renderer = "HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.156:9197/dmr\r\n\
+            SERVER: SHP, UPnP/1.0, Samsung UPnP SDK/1.0\r\n\
+            ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n";
+        assert_eq!(cast_location(renderer), None);
+        assert_eq!(
+            renderer_location(renderer).as_deref(),
+            Some("http://192.168.1.156:9197/dmr")
+        );
+        assert_eq!(renderer_location(answer), None);
         let xml = "<root><device><friendlyName>Telia TV &amp; more</friendlyName></device></root>";
         assert_eq!(friendly_name(xml).as_deref(), Some("Telia TV & more"));
         assert_eq!(friendly_name("<root/>"), None);
+    }
+
+    /// Lists what a search finds (plays nothing).
+    #[test]
+    #[ignore = "needs devices on the network"]
+    fn live_discover() {
+        for device in discover(Duration::from_secs(3)) {
+            eprintln!("{device:?}");
+        }
     }
 
     /// The real device: finds it, casts a few seconds of silence served by a test server, and
@@ -695,8 +792,12 @@ mod tests {
             Ok(ip) => Device {
                 name: ip.clone(),
                 address: ip.parse().unwrap(),
+                kind: Kind::Cast,
             },
-            Err(_) => devices.first().cloned().expect("no Cast device found"),
+            Err(_) => devices
+                .into_iter()
+                .find(|d| d.kind == Kind::Cast)
+                .expect("no Cast device found"),
         };
         let server = crate::cast_server::CastServer::silence_for_tests();
         let session = CastSession::start(device, server.port(), "ampli test".into());

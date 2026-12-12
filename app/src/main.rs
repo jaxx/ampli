@@ -14,6 +14,7 @@ mod cli;
 mod console;
 mod delayed;
 mod discord;
+mod dlna;
 mod downloads;
 mod gui;
 mod lyrics;

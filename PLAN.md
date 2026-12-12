@@ -357,13 +357,17 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 #### 7.6 Casting
 - [x] Find Cast devices on the local network: an SSDP search (DIAL) sent from each of this computer's IPv4
       addresses, answers checked on the Cast port, names from the device description (`app/src/cast.rs`)
-- [ ] DLNA/UPnP renderers via SSDP
+- [x] DLNA/UPnP renderers via SSDP: the same search also asks for `MediaRenderer:1`; name and AVTransport
+      control address from the description; a device that also speaks Cast is cast to
 - [x] A small local HTTP server in ampli streams **the processed output** (after EQ, ReplayGain, crossfade) as FLAC
       or WAV, so casting sounds the same as local playback. Gapless across tracks because it is one continuous stream.
       Done as endless 16-bit WAV (`app/src/cast_server.rs`); silence fills pauses and stops so the device stays
       connected, and this computer's output plays silence while casting
 - [x] Chromecast control through the Cast protocol, spoken by ampli itself (see the findings below)
-- [ ] DLNA through UPnP AVTransport (`SetAVTransportURI`, play/pause/stop, volume)
+- [x] DLNA through UPnP AVTransport (`SetAVTransportURI`, play/pause/stop), SOAP over ampli-net's HTTP client
+      (`app/src/dlna.rs`). The stream goes as LPCM (`/ampli.l16`, `audio/L16`, big-endian, DLNA live-stream
+      flags), which every DLNA renderer must play; `HEAD` requests get the headers only. Volume stays ampli's
+      (the stream is after ampli's volume); the TV's own is never changed
 - [x] "Cast to >" device menu in the main menu (devices, Stop casting, Look for devices again); since the device
       plays ampli's own output, ampli's transport, volume, EQ and seek work unchanged, and pause is passed on
 - [x] The visualizer and lyrics are delayed by the measured device latency so they stay in sync with what is heard.
@@ -393,6 +397,10 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
     A Samsung TV answers DIAL too but has no Cast port, so the Cast port check keeps it out of the menu
   - Measured delay with the Telia TV: 7.6 s, the same before and after a 5 s pause. While buffering the device
     reports `currentTime` 0, so only playing and paused reports are used
+  - DLNA with a Samsung UE43KU6072 (2016, "DMR-1.50", 2026-12-12): it lists `audio/L16` and `audio/x-wav`;
+    from "Cast to" to the TV fetching the stream 4.7 s, playing 3.7 s later; pause and play work; the delay
+    (stream sent less `GetPositionInfo` RelTime, polled every second) is 10.3 s, the same after a pause. The
+    TV sleeps off the network in standby, so it is only found while switched on
 
 #### 7.7 Auto-sync lyrics (proposed 2026-12-11, starts with a test)
 A local speech model listens to the singing and lines the lyrics up with it. No model of ampli's own: a pretrained

@@ -107,11 +107,22 @@ impl CastServer {
                         .unwrap_or_default()
                         .to_owned();
                     lock(&state.requests).push(line.clone());
-                    if !line.starts_with("GET ") {
-                        let _ = socket.write_all(
-                            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n",
-                        );
-                        continue;
+                    let mut words = line.split_whitespace();
+                    let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+                    let format = Format::of(path);
+                    match method {
+                        "GET" => {}
+                        // Renderers often look before they play: the headers, nothing else.
+                        "HEAD" => {
+                            let _ = socket.write_all(format.head(source.rate()).as_bytes());
+                            continue;
+                        }
+                        _ => {
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n",
+                            );
+                            continue;
+                        }
                     }
                     // The newest connection wins (a device that reconnects).
                     let mine = state.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -128,7 +139,7 @@ impl CastServer {
                     let _ = thread::Builder::new()
                         .name("cast-stream".into())
                         .spawn(move || {
-                            let _ = stream(socket, &source, &state, mine);
+                            let _ = stream(socket, &source, &state, mine, format);
                         });
                 }
             })?;
@@ -137,6 +148,11 @@ impl CastServer {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Samples per second (per channel) of the stream.
+    pub fn rate(&self) -> u32 {
+        self.rate
     }
 
     /// Whether a device has asked for the stream yet.
@@ -178,6 +194,34 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// How the stream is sent, by the address asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// `/ampli.wav`: an endless WAV file (Cast).
+    Wav,
+    /// `/ampli.l16`: raw 16-bit big-endian PCM with DLNA's headers (DLNA renderers).
+    L16,
+}
+
+impl Format {
+    fn of(path: &str) -> Format {
+        if path.ends_with(".l16") {
+            Format::L16
+        } else {
+            Format::Wav
+        }
+    }
+
+    /// The answer's status line and headers.
+    fn head(self, rate: u32) -> String {
+        let kind = match self {
+            Format::Wav => "Content-Type: audio/wav\r\n".to_owned(),
+            Format::L16 => crate::dlna::stream_headers(rate),
+        };
+        format!("HTTP/1.1 200 OK\r\n{kind}Cache-Control: no-cache\r\nConnection: close\r\n\r\n")
+    }
+}
+
 /// A WAV header for 16-bit stereo whose sizes say "as long as it goes".
 pub fn wav_header(rate: u32) -> Vec<u8> {
     let mut h = Vec::with_capacity(44);
@@ -199,11 +243,19 @@ pub fn wav_header(rate: u32) -> Vec<u8> {
 /// Sends the stream until the device goes or a newer connection (generation) takes over.
 /// When the player gives nothing for a while (stopped, or between stations), silence keeps the
 /// device listening; not while the device is paused.
-fn stream(mut socket: TcpStream, source: &Source, state: &State, mine: u64) -> io::Result<()> {
+fn stream(
+    mut socket: TcpStream,
+    source: &Source,
+    state: &State,
+    mine: u64,
+    format: Format,
+) -> io::Result<()> {
     socket.set_nodelay(true)?;
     let rate = source.rate();
-    let mut head = b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".to_vec();
-    head.extend_from_slice(&wav_header(rate));
+    let mut head = format.head(rate).into_bytes();
+    if format == Format::Wav {
+        head.extend_from_slice(&wav_header(rate));
+    }
     socket.write_all(&head)?;
     let tick_frames = (f64::from(rate) * TICK.as_secs_f64()) as usize;
     let quiet_ticks = (QUIET.as_millis() / TICK.as_millis()) as u32;
@@ -224,7 +276,11 @@ fn stream(mut socket: TcpStream, source: &Source, state: &State, mine: u64) -> i
         } else {
             empty = 0;
             for &s in &samples {
-                bytes.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+                let s = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                bytes.extend_from_slice(&match format {
+                    Format::Wav => s.to_le_bytes(),
+                    Format::L16 => s.to_be_bytes(),
+                });
             }
         }
         socket.write_all(&bytes)?;
@@ -294,6 +350,40 @@ mod tests {
             second.read_to_end(&mut rest).is_ok(),
             "stopping ends the stream"
         );
+    }
+
+    #[test]
+    fn renderers_get_lpcm_and_may_look_first() {
+        let server = CastServer::silence_for_tests();
+        let ask = |request: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+            s.write_all(request.as_bytes()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s
+        };
+        // HEAD: the headers only, and it doesn't count as the device listening.
+        let mut head = String::new();
+        ask("HEAD /ampli.l16 HTTP/1.1\r\n\r\n")
+            .read_to_string(&mut head)
+            .unwrap();
+        assert!(
+            head.contains("Content-Type: audio/L16;rate=44100;channels=2\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("transferMode.dlna.org: Streaming\r\n"));
+        assert!(head.ends_with("\r\n\r\n"));
+        assert!(!server.connected());
+
+        // GET: raw samples right after the headers, no WAV header.
+        let mut stream = ask("GET /ampli.l16 HTTP/1.1\r\n\r\n");
+        let mut got = vec![0u8; 600];
+        stream.read_exact(&mut got).unwrap();
+        let body = String::from_utf8_lossy(&got).find("\r\n\r\n").unwrap() + 4;
+        assert!(
+            got[body..].iter().all(|&b| b == 0),
+            "silence, no RIFF header"
+        );
+        assert!(server.connected());
     }
 
     #[test]

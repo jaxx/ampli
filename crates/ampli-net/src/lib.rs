@@ -12,6 +12,8 @@ mod url;
 pub use cache::Cache;
 pub use client::{Client, NetError, agent};
 pub use jobs::{JobId, Jobs};
+/// The HTTP client underneath, for callers that need more than [`Client`] (e.g. SOAP requests).
+pub use ureq;
 pub use url::{encode_component, url_with_query};
 
 /// The `User-Agent` ampli sends with every request: name, version and homepage, as the
