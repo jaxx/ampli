@@ -135,7 +135,7 @@ Generated files: the icons in `assets/icons/` come from
 1. Set the new `version` in the root [Cargo.toml](Cargo.toml), add its section to
    [CHANGELOG.md](CHANGELOG.md) (the release notes, also shown by ampli's update dialog), and
    commit.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+2. Tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
 3. The [Release workflow](.github/workflows/release.yml) builds the installers on Windows, Linux
    and macOS and attaches them to a **draft** release. Check it, then publish it on GitHub.
    Publishing it is what offers it to ampli's updater: the workflow adds `latest.json`, and

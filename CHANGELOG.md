@@ -3,12 +3,15 @@
 The release workflow uses the section of the released version as the release notes, which is
 also what ampli's update dialog shows. Keep each section short and written for listeners.
 
-## Unreleased
+## 0.3.0
 
 - **Auto-sync radio lyrics** (off by default, in Preferences): ampli listens to the singing and
   syncs the lyrics of radio songs by itself, also when you tune in mid-song. A speech model
   (290 MB, downloaded when you switch it on) recognizes the words on your computer; nothing is
   sent anywhere.
+- **Casting to DLNA TVs and speakers**: "Cast to" now also finds TVs and speakers that play
+  over DLNA (UPnP), such as many Samsung, LG and Sony TVs.
+- Also: the Windows installer no longer shows "github" as the publisher.
 
 ## 0.2.0
 
