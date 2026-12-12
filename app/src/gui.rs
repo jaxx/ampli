@@ -18,6 +18,7 @@ use ampli_ui::{
 use ampli_vis::{Analyzer, VisFrame};
 
 use crate::archive::Archive;
+use crate::autosync::{self, AutoSync};
 use crate::browser::{Browser, Outcome, Source};
 use crate::caster::Caster;
 use crate::delayed::{Delayed, Moment};
@@ -64,6 +65,8 @@ pub struct Gui {
     podcasts: Arc<Podcasts>,
     browser: Browser,
     lyrics: LyricsFinder,
+    /// Syncing radio lyrics by listening.
+    autosync: AutoSync,
     /// Looking for, downloading and holding a new version.
     updates: Updates,
     /// Close ampli (to install an update).
@@ -143,6 +146,7 @@ impl Gui {
             browser: Browser::new(client.clone(), online_sources(config_dir, &podcasts)),
             podcasts,
             progress,
+            autosync: AutoSync::new(client.clone(), config_dir),
             lyrics: LyricsFinder::new(client, config_dir),
             caster: Caster::default(),
             delayed: Delayed::new(rate),
@@ -538,6 +542,26 @@ impl Controller for Gui {
                 .map(|e| &e.track),
             status.position,
         );
+        // Auto-sync listens to what is heard (on the device, while casting).
+        let heard = self.autosync.tick(autosync::Frame {
+            enabled: self.prefs.auto_sync_lyrics,
+            online: self.prefs.online_services,
+            target: self.lyrics.sync_target(),
+            played: &self.played,
+            rate: self.analyzer.sample_rate(),
+            position: status.position,
+        });
+        if let Some((key, start)) = heard.heard {
+            self.lyrics.heard_start(&key, start);
+        }
+        self.lyrics.set_listening(heard.listening);
+        if let Some(message) = heard.message {
+            eprintln!("{message}");
+            self.message = Some((message, Instant::now()));
+        }
+        if heard.disable {
+            self.prefs.auto_sync_lyrics = false;
+        }
         let mut title = match entry_id.and_then(|id| session.playlist.get(id).map(|e| (id, e))) {
             Some((id, entry)) => {
                 let number = session.playlist.index_of(id).map_or(0, |i| i + 1);

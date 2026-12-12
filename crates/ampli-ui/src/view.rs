@@ -64,6 +64,9 @@ pub struct Preferences {
     /// Look for a new ampli once a day (needs online services on). On by default: the check
     /// sends nothing but the request itself.
     pub check_updates: bool,
+    /// Sync radio lyrics by listening to the singing, with a speech model run on this
+    /// computer. Off by default: switching it on downloads the model (290 MB).
+    pub auto_sync_lyrics: bool,
     pub vis: VisSettings,
 }
 
@@ -79,6 +82,7 @@ impl Default for Preferences {
             online_services: true,
             discord_status: false,
             check_updates: true,
+            auto_sync_lyrics: false,
             vis: VisSettings::default(),
         }
     }

@@ -7,14 +7,16 @@
 //!
 //! For internet streams only the station's "Artist - Title" announcement is known. A song
 //! announced while listening is taken to start at the announcement; the song playing when
-//! the stream was tuned in has an unknown start, so its lyrics are shown unsynced.
+//! the stream was tuned in has an unknown start, so its lyrics are shown unsynced. Either way
+//! a click on the line being sung syncs them, and auto-sync (`autosync.rs`) can find the start
+//! by listening.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use ampli_core::{Location, LyricLine, Lyrics, Track, decode_text};
+use ampli_core::{Location, LyricLine, Lyrics, SongStart, Track, decode_text};
 use ampli_net::{Cache, Client, JobId, Jobs, NetError, url_with_query};
 use ampli_ui::LyricsView;
 use serde::Deserialize;
@@ -48,6 +50,28 @@ struct Song {
     /// For a stream: where in it the song started, in milliseconds, when that is known.
     /// Negative for a song that started before tuning in (synced by a click).
     started: Option<i64>,
+    /// The start was found by listening (and whether a second listen confirmed it).
+    by_ear: Option<ByEar>,
+    /// Synced by a click or confirmed by listening: auto-sync leaves it alone.
+    settled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByEar {
+    Checking,
+    Confirmed,
+}
+
+/// A song for auto-sync to listen to: a stream's song with synced lyrics whose start is not
+/// settled yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncTarget {
+    /// Changes with the song.
+    pub key: String,
+    pub lyrics: Lyrics,
+    /// Where in the stream the song is thought to start (its announcement, with the
+    /// station's offset), in milliseconds; `None` when it started before tuning in.
+    pub around: Option<i64>,
 }
 
 impl Song {
@@ -75,6 +99,8 @@ impl Song {
             display: track.display_title(),
             offset_key,
             started: None,
+            by_ear: None,
+            settled: false,
         }
     }
 
@@ -149,6 +175,8 @@ pub struct LyricsFinder {
     active: bool,
     song: Option<Song>,
     found: Option<Lookup>,
+    /// Auto-sync is listening to the song.
+    listening: bool,
     view: LyricsView,
 }
 
@@ -163,6 +191,7 @@ impl LyricsFinder {
             active: false,
             song: None,
             found: None,
+            listening: false,
             view: LyricsView::default(),
         }
     }
@@ -268,18 +297,68 @@ impl LyricsFinder {
         }
         let ms = |d: Duration| d.as_millis() as i64;
         let offset = i64::from(self.offsets.get(&song.offset_key));
-        match song.started {
-            // The station's offset still applies, so the line lands where clicked.
-            None => {
-                let start = ms(position) - ms(time) - offset;
-                song.started = Some(start);
-            }
-            Some(start) => {
+        song.settled = true;
+        match (song.started, song.by_ear) {
+            // Started at its announcement: the station announces early or late, so its
+            // offset changes.
+            (Some(start), None) => {
                 let delta = ms(position) - (start + ms(time) + offset);
                 let new = (offset + delta).clamp(-60_000, 60_000) as i32;
                 self.offsets.set(&song.offset_key, new);
             }
+            // An unknown start, or one found by listening (which says nothing about the
+            // station): the song gets its start. The station's offset still applies, so
+            // the line lands where clicked.
+            _ => {
+                song.started = Some(ms(position) - ms(time) - offset);
+                song.by_ear = None;
+            }
         }
+        self.rebuild();
+    }
+
+    /// The song auto-sync should listen to, if any.
+    pub fn sync_target(&self) -> Option<SyncTarget> {
+        let song = self.song.as_ref().filter(|s| s.stream && !s.settled)?;
+        let Some(Lookup::Lyrics { lyrics, .. }) = &self.found else {
+            return None;
+        };
+        if !lyrics.synced() {
+            return None;
+        }
+        let offset = i64::from(self.offsets.get(&song.offset_key));
+        Some(SyncTarget {
+            key: song.key.clone(),
+            lyrics: lyrics.clone(),
+            around: song
+                .started
+                .filter(|_| song.by_ear.is_none())
+                .map(|s| s + offset),
+        })
+    }
+
+    /// Auto-sync started or stopped listening to the song.
+    pub fn set_listening(&mut self, listening: bool) {
+        if listening != self.listening {
+            self.listening = listening;
+            self.rebuild();
+        }
+    }
+
+    /// Auto-sync heard song `key` start at `start` (a stream position, which already
+    /// includes any station delay).
+    pub fn heard_start(&mut self, key: &str, start: SongStart) {
+        let Some(song) = self.song.as_mut().filter(|s| s.key == key && !s.settled) else {
+            return;
+        };
+        let offset = i64::from(self.offsets.get(&song.offset_key));
+        song.started = Some(start.start_ms - offset);
+        song.by_ear = Some(if start.confirmed {
+            ByEar::Confirmed
+        } else {
+            ByEar::Checking
+        });
+        song.settled = start.confirmed;
         self.rebuild();
     }
 
@@ -298,16 +377,34 @@ impl LyricsFinder {
             (Some(found), Some(song)) => match found {
                 Lookup::Lyrics { lyrics, source } => match (song.stream, song.started) {
                     (false, _) => (shifted(lyrics, 0, offset_ms), source.clone()),
-                    // Stations announce songs a little early or late: say how to fix it.
-                    (true, Some(start)) if lyrics.synced() => (
-                        shifted(lyrics, start, offset_ms),
-                        format!("{source} - click the line you hear to sync"),
-                    ),
+                    (true, Some(start)) if lyrics.synced() => {
+                        let how = match (song.by_ear, self.listening) {
+                            (Some(ByEar::Confirmed), _) => "synced by listening",
+                            (Some(ByEar::Checking), _) => "synced by listening, checking...",
+                            (None, true) if !song.settled => {
+                                "listening to sync, or click the line you hear"
+                            }
+                            // Stations announce songs a little early or late: say how to
+                            // fix it.
+                            (None, _) => "click the line you hear to sync",
+                        };
+                        (
+                            shifted(lyrics, start, offset_ms),
+                            format!("{source} - {how}"),
+                        )
+                    }
                     // Line for line (pauses kept), so a click names the right line to sync.
-                    (true, None) if lyrics.synced() => (
-                        untimed(lyrics),
-                        format!("{source} - tuned in mid-song: click the line you hear to sync"),
-                    ),
+                    (true, None) if lyrics.synced() => {
+                        let how = if self.listening {
+                            "listening to sync, or click the line you hear"
+                        } else {
+                            "click the line you hear to sync"
+                        };
+                        (
+                            untimed(lyrics),
+                            format!("{source} - tuned in mid-song: {how}"),
+                        )
+                    }
                     (true, _) => (shifted(lyrics, 0, 0), source.clone()),
                 },
                 Lookup::Instrumental => (Rc::new([]), "Instrumental".into()),
@@ -876,6 +973,104 @@ mod tests {
             Some(Duration::ZERO),
             "sung before tuning in"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sync_listens_until_confirmed_and_a_click_corrects_it() {
+        let dir = temp_dir("autosync");
+        let client = Client::new(None);
+        client.set_online(false);
+        let mut finder = LyricsFinder::new(client, Some(&dir));
+        finder.set_active(true);
+        let mut stream = Track::new(Location::Url("http://radio/".into()));
+        stream.title = Some("A - First".into());
+        finder.update(Some(&stream), Duration::from_secs(3));
+        wait(&mut finder);
+        assert_eq!(finder.sync_target(), None, "no lyrics yet");
+        finder.found = Some(Lookup::Lyrics {
+            lyrics: Lyrics::parse("[00:01.00]one\n[00:05.00]two"),
+            source: "Lyrics: LRCLIB".into(),
+        });
+        finder.adjust_offset(-500);
+
+        // Tuned in mid-song: no idea where it started.
+        let target = finder.sync_target().expect("a stream with synced lyrics");
+        assert_eq!(target.around, None);
+        finder.set_listening(true);
+        let view = finder.view();
+        assert_eq!(view.lines[0].time, None);
+        assert!(view.status.contains("listening to sync"), "{}", view.status);
+
+        // Heard: the song started 40 s before tuning in. The station's offset is part of
+        // what was heard, so the lines land there exactly.
+        let key = target.key.clone();
+        finder.heard_start(
+            &key,
+            SongStart {
+                start_ms: -40_000,
+                confirmed: false,
+            },
+        );
+        let view = finder.view();
+        assert_eq!(view.lines[1].time, Some(Duration::ZERO), "-35 s shows as 0");
+        assert!(
+            view.status.ends_with("synced by listening, checking..."),
+            "{}",
+            view.status
+        );
+        assert!(finder.sync_target().is_some(), "still listening to confirm");
+        finder.heard_start(
+            &key,
+            SongStart {
+                start_ms: 10_000,
+                confirmed: true,
+            },
+        );
+        let view = finder.view();
+        assert_eq!(view.lines[0].time, Some(Duration::from_secs(11)));
+        assert!(
+            view.status.ends_with("synced by listening"),
+            "{}",
+            view.status
+        );
+        assert_eq!(finder.sync_target(), None, "settled");
+        // A late answer for another song changes nothing.
+        finder.heard_start(
+            "other",
+            SongStart {
+                start_ms: 0,
+                confirmed: true,
+            },
+        );
+        assert_eq!(finder.view().lines[0].time, Some(Duration::from_secs(11)));
+
+        // A click corrects the heard start, not the station's offset: "two" heard at 20 s.
+        finder.sync_line(1, Duration::from_secs(20));
+        let view = finder.view();
+        assert_eq!(view.lines[1].time, Some(Duration::from_secs(20)));
+        assert_eq!(view.offset_ms, -500);
+        assert!(
+            view.status.ends_with("click the line you hear to sync"),
+            "{}",
+            view.status
+        );
+
+        // The next announced song is looked for near its announcement (with the offset).
+        stream.title = Some("B - Second".into());
+        finder.update(Some(&stream), Duration::from_secs(200));
+        wait(&mut finder);
+        finder.found = Some(Lookup::Lyrics {
+            lyrics: Lyrics::parse("[00:01.00]one"),
+            source: "Lyrics: LRCLIB".into(),
+        });
+        assert_eq!(finder.sync_target().unwrap().around, Some(199_500));
+        // Files are never listened to.
+        finder.update(
+            Some(&Track::new(Location::File("a.mp3".into()))),
+            Duration::ZERO,
+        );
+        assert_eq!(finder.sync_target(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod archive;
+mod autosync;
 mod browser;
 mod cast;
 mod cast_server;

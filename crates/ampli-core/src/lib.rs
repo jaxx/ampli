@@ -6,12 +6,14 @@
 mod eq;
 mod eq_preset;
 mod lyrics;
+mod lyrics_sync;
 mod playlist;
 mod playlist_file;
 
 pub use eq::{EQ_BANDS_HZ, EQ_MAX_DB, EqSettings};
 pub use eq_preset::{EqPreset, EqfError, builtin_presets, parse_eqf, write_eqf};
 pub use lyrics::{LyricLine, Lyrics};
+pub use lyrics_sync::{Heard, LyricsAligner, SongStart};
 pub use playlist::{Advance, Entry, EntryId, Location, Origin, Playlist, RepeatMode, Track};
 pub use playlist_file::{PlaylistFormat, decode_text, parse_m3u, parse_pls, write_m3u, write_pls};
 

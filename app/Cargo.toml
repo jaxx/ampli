@@ -12,6 +12,7 @@ ampli-core.workspace = true
 ampli-net.workspace = true
 ampli-audio.workspace = true
 ampli-skin.workspace = true
+ampli-speech.workspace = true
 ampli-ui.workspace = true
 ampli-vis.workspace = true
 anyhow = "1.0.105"
@@ -25,6 +26,7 @@ if-addrs = "0.16.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 base64 = "0.22"
 minisign-verify = "0.2"
+sha2 = "0.10.9"
 
 [lints]
 workspace = true

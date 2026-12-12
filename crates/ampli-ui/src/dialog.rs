@@ -450,9 +450,10 @@ enum Setting {
     Online,
     Discord,
     Updates,
+    AutoSync,
 }
 
-const SETTINGS: [Setting; 13] = [
+const SETTINGS: [Setting; 14] = [
     Setting::Crossfade,
     Setting::ReplayGain,
     Setting::Preamp,
@@ -466,6 +467,7 @@ const SETTINGS: [Setting; 13] = [
     Setting::Online,
     Setting::Discord,
     Setting::Updates,
+    Setting::AutoSync,
 ];
 
 const CROSSFADE_STEPS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 8, 10];
@@ -498,6 +500,7 @@ impl Setting {
             Setting::Online => "Online services",
             Setting::Discord => "Discord status",
             Setting::Updates => "Check for updates daily",
+            Setting::AutoSync => "Auto-sync radio lyrics",
         }
     }
 
@@ -532,6 +535,7 @@ impl Setting {
             Setting::Online => on_off(p.online_services),
             Setting::Discord => on_off(p.discord_status),
             Setting::Updates => on_off(p.check_updates),
+            Setting::AutoSync => on_off(p.auto_sync_lyrics),
         }
     }
 
@@ -571,6 +575,7 @@ impl Setting {
             Setting::Online => p.online_services = !p.online_services,
             Setting::Discord => p.discord_status = !p.discord_status,
             Setting::Updates => p.check_updates = !p.check_updates,
+            Setting::AutoSync => p.auto_sync_lyrics = !p.auto_sync_lyrics,
         }
         p
     }

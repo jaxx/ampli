@@ -426,19 +426,50 @@ open one, run on the user's computer. Nothing is sent anywhere.
   - Verdict: workable for radio auto-sync with `base` (142 MB) on the full mix, no separation, a confirmation
     pass and a retry while nothing is sung; expect it to sync about half of the songs, fewer in Estonian.
     Clicking the sung line stays the main way, auto-sync a helper
-- [ ] **Radio auto-sync** (the biggest win): after a title change or tuning in, listen to 10–20 s, recognize the
+- [x] **Radio auto-sync** (the biggest win): after a title change or tuning in, listen to 10–20 s, recognize the
       words, find them in the lyrics, and set the song's start. Replaces clicking the line being sung, and also
       covers station delay and radio edits. Clicking stays as the manual fallback
+  - Done 2026-12-12 (`app/src/autosync.rs`, `ampli-core/src/lyrics_sync.rs`, crate `ampli-speech`). Listens only
+    while the lyrics window is open and a stream's song has synced lyrics whose start isn't settled. The played
+    audio (the visualizer's tap, before volume; while casting, what the device plays) is resampled to 16 kHz
+    and recognized in 20 s windows on a worker thread. Each heard phrase that reads like a lyric line (edit
+    distance, at least 65% alike, also across two lines) proposes a start; a start that two *different* lines
+    agree on within 1.5 s, with no other start as well supported, is shown at once ("checking..."), and a
+    second window agreeing confirms it. Repeated choruses alone decide nothing; an announced song is looked for
+    within 30 s of its announcement. Up to 6 windows per song. A click on a line corrects a start found by
+    listening (the station's offset is left alone)
+  - Checked with a recording (Heart 80s, Pet Shop Boys "Always On My Mind", tuned in 41 s into the song): the
+    first window put the start at -41.1 s from three lines, the second confirmed -40.9 s from five more; about
+    4–6 s of CPU per window on an i7 (6 cores). `cargo test --release -p ampli hears_a_recording -- --ignored`
+    repeats it with any recording and LRC file
+  - In the running app (2026-12-12, Heart 80s, muted, two runs of about 4 minutes): Madonna "True Blue" (tuned
+    in just before it started) synced at 3.7 s from window 4, confirmed by window 5; the intro gave Whisper
+    nothing but an invented "see you in the next video!", and one window came out as Japanese, after which
+    each song keeps the language of its first window that matched the lyrics. Bruce Springsteen "Hungry
+    Heart" (announced while listening, the DJ talking over its intro) synced at 74.8 s from window 2,
+    confirmed by window 4. Erasure "A Little Respect" (tuned in mid-song): three windows heard too badly,
+    nothing decided before the song ended
+  - Not yet: listened to while it works (glitches while Whisper uses every core?), more recordings (Estonian
+    ones especially), Linux and macOS
 - [ ] **Timing for plain lyrics**: when only unsynced lyrics are found, align them to the file once in the
       background and keep the result as `.lrc` in the lyrics folder
 - [ ] **Word-by-word highlighting**: the alignment gives word times; the window fills the current line word by
       word (also for enhanced LRC with `<mm:ss.xx>` word times, which the parser now strips)
-- [ ] **Optional and off by default**: a preferences switch; the model (75–150 MB) is downloaded only when it is
+- [x] **Optional and off by default**: a preferences switch; the model (75–150 MB) is downloaded only when it is
       switched on, never bundled; short bursts of work, not continuous listening
-- [ ] Engine choice: whisper.cpp through `whisper-rs` (C++ build on all three systems) or ONNX Runtime through
+  - "Auto-sync radio lyrics" in Preferences. Switched on, it downloads Whisper base from OpenAI's own Hugging
+    Face repository, pinned to a revision, each file checked by SHA-256, into the config folder's
+    `models/whisper-base` (290 MB: the f32 safetensors, as candle reads them). Offline mode turns it off with
+    a message; the model is let go after 5 minutes unused
+- [x] Engine choice: whisper.cpp through `whisper-rs` (C++ build on all three systems) or ONNX Runtime through
       `ort` (prebuilt native library); a CTC forced aligner (wav2vec2) is the alternative to Whisper if
       recognizing sung words proves too unreliable. Model licenses must allow use in ampli (no non-commercial
       ones, such as Meta's MMS)
+  - Chose neither: [candle](https://github.com/huggingface/candle) (MIT/Apache, Hugging Face), pure Rust, so
+    no CMake or C++ toolchain (as with `rust_cast`, ampli avoids those). Its Whisper model with ampli's own
+    decoding loop (OpenAI's timestamp rules, a stop when three segments repeat, a 20 s limit), mel filters
+    computed in code (checked against librosa's to 2e-9). As fast as whisper.cpp in the test: 3–5 s per 20 s
+    window for base
 - Risks: singing over loud instruments is far harder than speech; Estonian is weaker than English in small
   models; vocal separation (e.g. Demucs, MIT) helps accuracy but costs much more CPU
 

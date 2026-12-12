@@ -4,8 +4,9 @@
 //! ampli` or `$XDG_CONFIG_HOME/ampli`), or in `$AMPLI_CONFIG_DIR` when set. `ampli.ini`
 //! holds the settings, `playlist.m3u8` the playlist, `presets.eqf` imported EQ presets,
 //! `radio-favorites.m3u8` favorite stations, `lyrics-offsets.txt` lyrics offsets, the `cache`
-//! folder answers from online services, the `lyrics` folder lyrics found online, and the
-//! `skins` folder the skins offered in the skins menu.
+//! folder answers from online services, the `lyrics` folder lyrics found online, the `models`
+//! folder the speech model for auto-sync, and the `skins` folder the skins offered in the skins
+//! menu.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -186,6 +187,7 @@ impl Settings {
         flag("preferences.online_services", &mut p.online_services);
         flag("preferences.discord_status", &mut p.discord_status);
         flag("preferences.check_updates", &mut p.check_updates);
+        flag("preferences.auto_sync_lyrics", &mut p.auto_sync_lyrics);
         if let Some(mode) = get("visualizer.mode") {
             p.vis.mode = match mode {
                 "oscilloscope" => VisMode::Oscilloscope,
@@ -273,6 +275,7 @@ impl Settings {
         let _ = writeln!(out, "online_services = {}", p.online_services);
         let _ = writeln!(out, "discord_status = {}", p.discord_status);
         let _ = writeln!(out, "check_updates = {}", p.check_updates);
+        let _ = writeln!(out, "auto_sync_lyrics = {}", p.auto_sync_lyrics);
         let _ = writeln!(out, "\n[visualizer]");
         let mode = match p.vis.mode {
             VisMode::Spectrum => "spectrum",

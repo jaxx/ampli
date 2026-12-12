@@ -3,6 +3,13 @@
 The release workflow uses the section of the released version as the release notes, which is
 also what ampli's update dialog shows. Keep each section short and written for listeners.
 
+## Unreleased
+
+- **Auto-sync radio lyrics** (off by default, in Preferences): ampli listens to the singing and
+  syncs the lyrics of radio songs by itself, also when you tune in mid-song. A speech model
+  (290 MB, downloaded when you switch it on) recognizes the words on your computer; nothing is
+  sent anywhere.
+
 ## 0.2.0
 
 - **Station browser** (Alt+B): search the Radio Browser directory by name or genre, browse top
