@@ -732,6 +732,24 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_release_key_is_readable() {
+        // An empty key is allowed (builds that only point to the release page).
+        if PUBLIC_KEY.trim().is_empty() {
+            return;
+        }
+        let text = base64::engine::general_purpose::STANDARD
+            .decode(PUBLIC_KEY.trim())
+            .expect("app/update-key.pub is base64");
+        let text = String::from_utf8(text).expect("a text key");
+        assert!(
+            minisign_verify::PublicKey::decode(&text).is_ok(),
+            "app/update-key.pub is a minisign public key"
+        );
+        // And a signature from another key is refused with it.
+        assert!(verify(b"ampli update test\n", TEST_SIGNATURE, PUBLIC_KEY).is_err());
+    }
+
+    #[test]
     fn the_last_check_and_the_skipped_version_are_remembered() {
         let dir = std::env::temp_dir().join(format!("ampli-update-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
