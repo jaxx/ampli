@@ -41,6 +41,9 @@ winresource = "0.1.34"
 [package.metadata.packager]
 product-name = "ampli"
 identifier = "io.github.jaxx.ampli"
+# Left empty on purpose: unset, cargo-packager takes the publisher from the identifier
+# ("github"), and the Windows installer shows it in Installed apps.
+publisher = ""
 long-description = "ampli is a music player with skinned main, equalizer and playlist windows. It loads classic .wsz skins, plays local files and internet radio, and has a spectrum analyzer, crossfade and ReplayGain."
 homepage = "https://github.com/jaxx/ampli"
 authors = ["Jakko Sikkar"]

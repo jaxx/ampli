@@ -405,10 +405,27 @@ window in `ampli-ui/src/lyrics_window.rs`. Verified against the live LRCLIB and 
 #### 7.7 Auto-sync lyrics (proposed 2026-12-11, starts with a test)
 A local speech model listens to the singing and lines the lyrics up with it. No model of ampli's own: a pretrained
 open one, run on the user's computer. Nothing is sent anywhere.
-- [ ] **Test first, outside ampli.** Run whisper.cpp (OpenAI Whisper, MIT) on about ten songs: English and
+- [x] **Test first, outside ampli.** Run whisper.cpp (OpenAI Whisper, MIT) on about ten songs: English and
       Estonian, radio recordings and files, with and without lyrics on LRCLIB. Measure how often the right line
       is found, how close the timing is, and the CPU time per 20 s of audio, for the "tiny" and "base" models,
       and with and without separating the vocals first. Write the results here, then decide whether to build
+  - Done 2026-12-12 with whisper.cpp (built from source, Linux container) on an i7-9850H, 4 threads. 18 radio
+    clips of 40 s recorded through public streams, each a song with synced lyrics on LRCLIB (the answer key):
+    12 English (from British and Estonian stations), 6 Estonian. Each clip scored as two 20 s windows; a window
+    counts as synced when at least two different lyric lines put the song start at the same place (within
+    1.5 s). Vocals separated with Demucs `htdemucs` for the comparison
+  - Songs synced from either window (full mix): tiny 4/12 English, 3/6 Estonian; base 6/12, 2/6; small 8/12,
+    2/6. With separated vocals: base 8/12, 3/6; small 4/12, 3/6. The songs never found were instrumental
+    intros and breaks (Whisper hears "(upbeat music)"), one window of an advert, and dance tracks with few
+    words. Estonian is clearly weaker
+  - When right, the start is within 0.1–0.6 s (mean): good enough for line highlighting
+  - Wrong answers: 1–4 of 36 windows per setup (repeated choruses, look-alike lines). A result has to be
+    confirmed before it is used, e.g. by listening again later and checking the lines land where predicted
+  - CPU per 20 s window: tiny 2–3 s, base 3–4 s, small 7–9 s (occasionally 30–55 s when Whisper loops on a
+    hallucination: needs a time limit). Demucs takes about 30 s per 40 s clip and did not help overall
+  - Verdict: workable for radio auto-sync with `base` (142 MB) on the full mix, no separation, a confirmation
+    pass and a retry while nothing is sung; expect it to sync about half of the songs, fewer in Estonian.
+    Clicking the sung line stays the main way, auto-sync a helper
 - [ ] **Radio auto-sync** (the biggest win): after a title change or tuning in, listen to 10–20 s, recognize the
       words, find them in the lyrics, and set the song's start. Replaces clicking the line being sung, and also
       covers station delay and radio edits. Clicking stays as the manual fallback
