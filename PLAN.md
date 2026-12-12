@@ -449,6 +449,13 @@ open one, run on the user's computer. Nothing is sent anywhere.
     Heart" (announced while listening, the DJ talking over its intro) synced at 74.8 s from window 2,
     confirmed by window 4. Erasure "A Little Respect" (tuned in mid-song): three windows heard too badly,
     nothing decided before the song ended
+  - Fixed 2026-12-12: announced songs never synced when their start, as the lyrics count it, lay more than 30 s
+    before the title change, and the lyrics stayed timed from the title change, far off. Heard on Heart 80s:
+    25 and 30 s (late titles, and radio edits without the album intro LRCLIB times from); now 90 s before to
+    15 s after
+  - Tried and reverted: the lyrics as Whisper's prompt, then the sentences it wrote placed by forced
+    alignment. On recordings it turned Estonian gibberish into the lyrics, but in the app it did not sync
+    better
   - Not yet: listened to while it works (glitches while Whisper uses every core?), more recordings (Estonian
     ones especially), Linux and macOS
 - [ ] **Timing for plain lyrics**: when only unsynced lyrics are found, align them to the file once in the

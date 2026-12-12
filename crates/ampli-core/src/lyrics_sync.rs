@@ -1,4 +1,4 @@
-//! Lining up synced lyrics with words heard in the audio, to find where a song started (for a
+//! Lining up synced lyrics with words he            range,rd in the audio, to find where a song started (for a
 //! radio song whose start is unknown or announced inexactly).
 //!
 //! Each heard phrase that reads like a lyric line says "the song started this long before
@@ -55,9 +55,9 @@ pub struct LyricsAligner {
 }
 
 impl LyricsAligner {
-    /// For synced `lyrics`; `around`, when given, limits the answer to starts within
-    /// `slack_ms` of it.
-    pub fn new(lyrics: &Lyrics, around: Option<i64>, slack_ms: i64) -> Self {
+    /// For synced `lyrics`; `range`, when given, limits the answer to starts within it
+    /// (stream milliseconds, both ends included).
+    pub fn new(lyrics: &Lyrics, range: Option<(i64, i64)>) -> Self {
         let lines = lyrics
             .lines
             .iter()
@@ -66,7 +66,7 @@ impl LyricsAligner {
             .collect();
         LyricsAligner {
             lines,
-            range: around.map(|a| (a - slack_ms, a + slack_ms)),
+            range,
             estimates: Vec::new(),
             phrases: 0,
             windows: 0,
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn a_radio_recording_finds_the_start_and_a_second_window_confirms_it() {
         let lyrics = Lyrics::parse(LRC);
-        let mut aligner = LyricsAligner::new(&lyrics, None, 0);
+        let mut aligner = LyricsAligner::new(&lyrics, None);
         let matched = aligner.add_window(&window(
             0.0,
             &[
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn a_repeated_chorus_alone_decides_nothing() {
         let lyrics = Lyrics::parse(LRC);
-        let mut aligner = LyricsAligner::new(&lyrics, None, 0);
+        let mut aligner = LyricsAligner::new(&lyrics, None);
         // The same line twice: one text, however many times.
         aligner.add_window(&window(
             100.0,
@@ -361,7 +361,7 @@ mod tests {
     fn an_announced_start_limits_the_answer() {
         let lyrics = Lyrics::parse(LRC);
         // Announced at 70 s into the stream; the second chorus would mean a start at -5.9 s.
-        let mut aligner = LyricsAligner::new(&lyrics, Some(70_000), 30_000);
+        let mut aligner = LyricsAligner::new(&lyrics, Some((40_000, 100_000)));
         aligner.add_window(&window(
             120.0,
             &[
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn talk_and_short_phrases_are_ignored() {
         let lyrics = Lyrics::parse(LRC);
-        let mut aligner = LyricsAligner::new(&lyrics, None, 0);
+        let mut aligner = LyricsAligner::new(&lyrics, None);
         let matched = aligner.add_window(&window(
             0.0,
             &[

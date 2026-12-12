@@ -28,8 +28,12 @@ const WINDOW: Duration = Duration::from_secs(20);
 const MAX_WINDOWS: usize = 6;
 /// Whisper occasionally loops for a long time: what it found by then is used.
 const TIME_LIMIT: Duration = Duration::from_secs(20);
-/// An announced song's start is looked for this close to the announcement.
-const ANNOUNCED_SLACK_MS: i64 = 30_000;
+/// How far before its announcement (the title change) an announced song may have started,
+/// as its lyrics count: stations send titles late, and radio edits cut the intros the
+/// lyrics are timed with. Heard on Heart 80s: 25 and 30 s.
+const BEFORE_ANNOUNCED_MS: i64 = 90_000;
+/// How far after: titles come early by about the 2 s the decoder reads ahead.
+const AFTER_ANNOUNCED_MS: i64 = 15_000;
 /// The model (about 300 MB of memory) is let go after this long unused.
 const UNLOAD_AFTER: Duration = Duration::from_secs(300);
 /// Played audio and the playback position may drift apart this much before the window is
@@ -273,7 +277,7 @@ impl AutoSync {
         // Audio from before belongs to the previous song.
         self.collector.clear();
         self.song = Some(Listening {
-            aligner: LyricsAligner::new(&target.lyrics, target.around, ANNOUNCED_SLACK_MS),
+            aligner: LyricsAligner::new(&target.lyrics, announced_range(target.around)),
             key: target.key,
             windows: 0,
             reported: None,
@@ -429,6 +433,11 @@ impl Collector {
         let frames = (ms * i64::from(rate) / 1000) as u64;
         self.fed = self.fed.saturating_sub(frames);
     }
+}
+
+/// The starts allowed for a song announced at `around` (stream milliseconds).
+fn announced_range(around: Option<i64>) -> Option<(i64, i64)> {
+    around.map(|a| (a - BEFORE_ANNOUNCED_MS, a + AFTER_ANNOUNCED_MS))
 }
 
 fn total_size() -> u64 {
@@ -600,6 +609,20 @@ mod tests {
     }
 
     #[test]
+    fn an_announced_song_may_have_started_well_before_its_title() {
+        // Heart 80s: "It's Raining Men" announced at 129.1 s, its lyrics put the start at
+        // 99.4 s (the radio edit has no 30 s intro); "Don't Stop Believin'" 380.6 s and 355.3 s.
+        for (announced, start) in [(129_060, 99_455), (380_590, 355_265)] {
+            let (from, to) = announced_range(Some(announced)).unwrap();
+            assert!((from..=to).contains(&start));
+        }
+        // Not a chorus a minute and a half on.
+        let (_, to) = announced_range(Some(129_060)).unwrap();
+        assert!(to < 129_060 + 30_000);
+        assert_eq!(announced_range(None), None);
+    }
+
+    #[test]
     fn the_model_files_are_pinned_and_checked() {
         for file in &MODEL_FILES {
             assert!(
@@ -634,7 +657,7 @@ mod tests {
             );
         }
         let slot = Mutex::new(None);
-        let mut aligner = LyricsAligner::new(&lyrics, None, ANNOUNCED_SLACK_MS);
+        let mut aligner = LyricsAligner::new(&lyrics, None);
         let mut collector = Collector::default();
         let frame = (rate as usize) / 30;
         for (i, played) in mono.chunks(frame).enumerate() {
